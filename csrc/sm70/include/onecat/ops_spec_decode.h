@@ -283,6 +283,11 @@ typedef struct OnecatLocalTopkDesc {
 OnecatStatus onecat_local_topk_fp16(const OnecatLocalTopkDesc* desc,
                                     OnecatStream stream);
 
+OnecatStatus onecat_local_topk_fast_fp16(const OnecatLocalTopkDesc* desc,
+                                         void* workspace,
+                                         size_t workspace_bytes,
+                                         OnecatStream stream);
+
 typedef struct OnecatTpMergeSampleDesc {
   // Either provide gathered_packed [tp_size, num_rows, 2*k + 2] OR separate arrays:
   const uint32_t* gathered_packed;     // Optional [tp_size, num_rows, 2*k + 2]

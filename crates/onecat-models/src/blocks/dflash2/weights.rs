@@ -8,10 +8,13 @@ use anyhow::{Result, bail};
 use onecat_ops::attention as ops_attn;
 use onecat_ops::linear as ops_linear;
 use onecat_ops::mem as ops_mem;
+use onecat_ops::tensor as ops_tensor;
 use onecat_ops::{
-    DeviceMutPtr, DevicePtr, Event, OnecatGemmFp16Desc, OnecatGemmFp16HmmaDesc,
-    OnecatGemmInt8Qpn8Desc, OnecatStream, PinnedBuf, Session,
+    DeviceBuffer, DeviceMutPtr, DevicePtr, Event, OnecatGemmFp16Desc, OnecatGemmFp16HmmaDesc,
+    OnecatGemmInt8Qpn8Desc, OnecatQuantLayout, OnecatQuantizeNvfp4Desc, OnecatStream, PinnedBuf,
+    Session,
 };
+use crate::blocks::dense_ops::{DenseLinearExCall, try_forward_dense_linear_ex};
 use onecat_plan::KvCodecKind;
 use onecat_weights::WeightArena;
 use tracing::info;
@@ -20,7 +23,8 @@ use crate::LinearWeight;
 
 use super::{
     DFLASH2_LEGACY_META_LEN, DFLASH2_MAX_TARGETS, DFlash2HostConfig, DFlash2LayerWeights,
-    DFlash2Meta, DFlash2Shared, PackedM8Weight, SharedDFlash2Engine, df_kv_buffer_layout,
+    DFlash2Meta, DFlash2Shared, PackedM8Weight, PackedNvfp4Weight, SharedDFlash2Engine,
+    df_kv_buffer_layout,
 };
 
 /// Returns `true` when `arena` contains packed DFlash2 weights (`dflash2.meta` or `dflash2.config_meta`
@@ -182,8 +186,18 @@ impl SharedDFlash2Engine {
         }
         let df_conv_num_groups = df_hidden / meta.conv_group_size;
 
+        let d_max_abs = sess.alloc_buffer(4)?;
+        let use_nvfp4_draft = df_hidden >= 4096 && (df_hidden % 16) == 0;
         let fc = LinearWeight::resolve(arena, "dflash2.fc")?;
-        let m8_fc = pack_m8_single(sess, &fc, stream)?;
+        // Keep multi-layer tap fusion `fc` and tiny dynamic conv projections in INT8 QPN8
+        // to preserve ~100% of DFlash-2's BF16 draft acceptance rate while packing heavy
+        // attention/MLP weights (`qkv`, `o`, `gate_up`, `down`) to NVFP4 QPN2 (~2x faster).
+        let nvfp4_fc = None;
+        let m8_fc = if nvfp4_fc.is_some() {
+            None
+        } else {
+            pack_m8_single(sess, &fc, stream)?
+        };
         let (_, hidden_norm) = arena.get("dflash2.hidden_norm.weight")?;
         let (_, df_final_norm) = arena.get("dflash2.norm.weight")?;
 
@@ -201,7 +215,7 @@ impl SharedDFlash2Engine {
             let gate_up_proj = LinearWeight::resolve(arena, &format!("{p}.mlp.gate_up_proj"))?;
             let down_proj = LinearWeight::resolve(arena, &format!("{p}.mlp.down_proj"))?;
 
-            let (m8_qkv, m8_qkv_ns, m8_kv_ctx, m8_kv_ctx_ns) = if let (
+            let (nvfp4_qkv, nvfp4_kv_ctx, m8_qkv, m8_qkv_ns, m8_kv_ctx, m8_kv_ctx_ns) = if let (
                 LinearWeight::Fp16 {
                     weight: qw,
                     n: qn,
@@ -220,24 +234,87 @@ impl SharedDFlash2Engine {
             ) = (&q_proj, &k_proj, &v_proj)
             {
                 if *qk == *kk && *qk == *vk {
-                    (
-                        pack_m8_concat(sess, &[(*qw, *qn), (*kw, *kn), (*vw, *vn)], *qk, stream)?,
-                        [*qn, *kn, *vn],
-                        pack_m8_concat(sess, &[(*kw, *kn), (*vw, *vn)], *kk, stream)?,
-                        [*kn, *vn],
-                    )
+                    let n4_qkv = if use_nvfp4_draft {
+                        pack_nvfp4_concat(
+                            sess,
+                            &d_max_abs,
+                            &[(*qw, *qn), (*kw, *kn), (*vw, *vn)],
+                            *qk,
+                            1.0,
+                            stream,
+                        )?
+                    } else {
+                        None
+                    };
+                    let n4_kv = if use_nvfp4_draft {
+                        pack_nvfp4_concat(
+                            sess,
+                            &d_max_abs,
+                            &[(*kw, *kn), (*vw, *vn)],
+                            *kk,
+                            1.0,
+                            stream,
+                        )?
+                    } else {
+                        None
+                    };
+                    let q8_qkv = if n4_qkv.is_some() {
+                        None
+                    } else {
+                        pack_m8_concat(sess, &[(*qw, *qn), (*kw, *kn), (*vw, *vn)], *qk, stream)?
+                    };
+                    let q8_kv = if n4_kv.is_some() {
+                        None
+                    } else {
+                        pack_m8_concat(sess, &[(*kw, *kn), (*vw, *vn)], *kk, stream)?
+                    };
+                    (n4_qkv, n4_kv, q8_qkv, [*qn, *kn, *vn], q8_kv, [*kn, *vn])
                 } else {
-                    (None, [0; 3], None, [0; 2])
+                    (None, None, None, [0; 3], None, [0; 2])
                 }
             } else {
-                (None, [0; 3], None, [0; 2])
+                (None, None, None, [0; 3], None, [0; 2])
             };
 
-            let m8_o = pack_m8_single(sess, &o_proj, stream)?;
-            let m8_attn_conv = pack_m8_single(sess, &attn_conv_proj, stream)?;
-            let m8_mlp_conv = pack_m8_single(sess, &mlp_conv_proj, stream)?;
-            let m8_gate_up = pack_m8_single(sess, &gate_up_proj, stream)?;
-            let m8_down = pack_m8_single(sess, &down_proj, stream)?;
+            let nvfp4_o = if use_nvfp4_draft {
+                pack_nvfp4_single(sess, &d_max_abs, &o_proj, 1.0 / 256.0, stream)?
+            } else {
+                None
+            };
+            let nvfp4_attn_conv = None;
+            let nvfp4_mlp_conv = None;
+            let nvfp4_gate_up = if use_nvfp4_draft {
+                pack_nvfp4_single(sess, &d_max_abs, &gate_up_proj, 1.0, stream)?
+            } else {
+                None
+            };
+            let nvfp4_down = if use_nvfp4_draft {
+                pack_nvfp4_single(sess, &d_max_abs, &down_proj, 1.0, stream)?
+            } else {
+                None
+            };
+
+            let m8_o = if nvfp4_o.is_some() { None } else { pack_m8_single(sess, &o_proj, stream)? };
+            let m8_attn_conv = if nvfp4_attn_conv.is_some() {
+                None
+            } else {
+                pack_m8_single(sess, &attn_conv_proj, stream)?
+            };
+            let m8_mlp_conv = if nvfp4_mlp_conv.is_some() {
+                None
+            } else {
+                pack_m8_single(sess, &mlp_conv_proj, stream)?
+            };
+            let m8_gate_up = if nvfp4_gate_up.is_some() {
+                None
+            } else {
+                pack_m8_single(sess, &gate_up_proj, stream)?
+            };
+            let m8_down = if nvfp4_down.is_some() {
+                None
+            } else {
+                pack_m8_single(sess, &down_proj, stream)?
+            };
 
             df_layers.push(DFlash2LayerWeights {
                 input_layernorm: DevicePtr::from_raw(
@@ -277,6 +354,13 @@ impl SharedDFlash2Engine {
                 m8_mlp_conv,
                 m8_gate_up,
                 m8_down,
+                nvfp4_qkv,
+                nvfp4_kv_ctx,
+                nvfp4_o,
+                nvfp4_attn_conv,
+                nvfp4_mlp_conv,
+                nvfp4_gate_up,
+                nvfp4_down,
             });
         }
 
@@ -404,6 +488,7 @@ impl SharedDFlash2Engine {
             tap_slot_for_next_layer,
             fc,
             m8_fc,
+            nvfp4_fc,
             hidden_norm: DevicePtr::from_raw(hidden_norm),
             final_norm: DevicePtr::from_raw(df_final_norm),
             layers: df_layers,
@@ -590,6 +675,93 @@ pub fn pack_m8_concat(
     }))
 }
 
+pub fn pack_nvfp4_concat(
+    sess: &Session,
+    d_max_abs: &DeviceBuffer,
+    slices: &[(DevicePtr, i32)],
+    k: i32,
+    extra_scale: f32,
+    stream: OnecatStream,
+) -> Result<Option<PackedNvfp4Weight>> {
+    let total_n: i32 = slices.iter().map(|s| s.1).sum();
+    if total_n < 32 || (total_n % 32) != 0 || k < 16 || (k % 16) != 0 || slices.is_empty() {
+        return Ok(None);
+    }
+    let mut max_abs = 0.0f32;
+    let mut host_max = [0.0f32; 1];
+    for &(ptr, n) in slices {
+        let numel = (n as i64) * (k as i64);
+        ops_tensor::fp16_absmax(ptr, numel, DeviceMutPtr::from_buf(d_max_abs), stream)?;
+        d_max_abs.copy_to_host_slice(&mut host_max, stream)?;
+        ops_mem::stream_sync(stream)?;
+        max_abs = max_abs.max(host_max[0]);
+    }
+    let global_scale = max_abs.max(1e-12) / 2688.0f32;
+    let n_u = total_n as usize;
+    let k_u = k as usize;
+    let row_codes_bytes = k_u / 2;
+    let row_scales_bytes = k_u / 16;
+    let raw_codes = sess.alloc_buffer(n_u * row_codes_bytes)?;
+    let raw_scales = sess.alloc_buffer(n_u * row_scales_bytes)?;
+    let mut row_off = 0usize;
+    for &(ptr, n) in slices {
+        ops_tensor::quantize_fp16_to_nvfp4_raw(
+            &OnecatQuantizeNvfp4Desc {
+                src_fp16: ptr.as_ptr(),
+                row_indices: ptr::null(),
+                out_codes: DeviceMutPtr::from_buf_offset(&raw_codes, row_off * row_codes_bytes)
+                    .as_mut_ptr(),
+                out_scales: DeviceMutPtr::from_buf_offset(&raw_scales, row_off * row_scales_bytes)
+                    .as_mut_ptr(),
+                num_rows: n,
+                k,
+                global_scale,
+            },
+            stream,
+        )?;
+        row_off += n as usize;
+    }
+    let qpn2_codes = sess.alloc_buffer(n_u * row_codes_bytes)?;
+    let qpn2_scales = sess.alloc_buffer(n_u * row_scales_bytes)?;
+    ops_linear::repack_nvfp4_to_qpn2(
+        sess,
+        DevicePtr::from_buf(&raw_codes),
+        DevicePtr::from_buf(&raw_scales),
+        DeviceMutPtr::from_buf(&qpn2_codes),
+        DeviceMutPtr::from_buf(&qpn2_scales),
+        (total_n, k),
+        stream,
+    )?;
+    ops_mem::stream_sync(stream)?;
+    let weight = LinearWeight::Nvfp4 {
+        codes: DevicePtr::from_buf(&qpn2_codes),
+        scales: DevicePtr::from_buf(&qpn2_scales),
+        global_scale: global_scale * extra_scale,
+        layout: OnecatQuantLayout::ONECAT_LAYOUT_NVFP4_QPN2,
+        n: total_n,
+        k,
+    };
+    Ok(Some(PackedNvfp4Weight {
+        _codes: qpn2_codes,
+        _scales: qpn2_scales,
+        weight,
+    }))
+}
+
+pub fn pack_nvfp4_single(
+    sess: &Session,
+    d_max_abs: &DeviceBuffer,
+    w: &LinearWeight,
+    extra_scale: f32,
+    stream: OnecatStream,
+) -> Result<Option<PackedNvfp4Weight>> {
+    if let LinearWeight::Fp16 { weight, n, k } = *w {
+        pack_nvfp4_concat(sess, d_max_abs, &[(weight, n)], k, extra_scale, stream)
+    } else {
+        Ok(None)
+    }
+}
+
 pub fn pack_m8_single(
     sess: &Session,
     w: &LinearWeight,
@@ -606,6 +778,7 @@ pub fn pack_m8_single(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn linear_forward_m8_or_fast(
     w: &LinearWeight,
+    packed_nvfp4: Option<&PackedNvfp4Weight>,
     packed: Option<&PackedM8Weight>,
     sess: &Session,
     a: DevicePtr,
@@ -616,6 +789,47 @@ pub(super) fn linear_forward_m8_or_fast(
     ws_bytes: usize,
     stream: OnecatStream,
 ) -> Result<()> {
+    if m > 0
+        && let Some(nw) = packed_nvfp4
+    {
+        if m <= 64 {
+            let ws = [&nw.weight];
+            let out_n = match nw.weight {
+                LinearWeight::Nvfp4 { n, .. } => n,
+                _ => 0,
+            };
+            let outs = [(c, out_n)];
+            let (ran, _) = try_forward_dense_linear_ex(
+                sess,
+                &DenseLinearExCall {
+                    a_fp16: a,
+                    a_k16: DevicePtr::null(),
+                    weights: &ws,
+                    outputs: &outs,
+                    out_k16: DeviceMutPtr::null(),
+                    ba_tail: None,
+                    dp: None,
+                    num_tokens: m,
+                    fuse_silu_mul: false,
+                    ws_ptr,
+                    ws_bytes,
+                },
+                stream,
+            )?;
+            if ran {
+                return Ok(());
+            }
+        }
+        return nw.weight.forward(
+            sess,
+            a.as_ptr(),
+            c.as_mut_ptr(),
+            m,
+            ws_ptr.as_mut_ptr(),
+            ws_bytes,
+            stream,
+        );
+    }
     if m > 0
         && let Some(pw) = packed
         && (m <= 40 || (m <= 128 && pw.n >= 4096))

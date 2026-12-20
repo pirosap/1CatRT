@@ -72,7 +72,7 @@ pub struct EngineStats {
     pub avg_queue_wait_ms: f64,
     pub mtp_steps: usize,
     pub mtp_rounds: u64,
-    pub spec_cost_samples_by_k: [u64; 7],
+    pub spec_cost_samples_by_k: [u64; 15],
     pub spec_cost_overrides: u64,
     pub prefill_yields: u64,
     pub mtp_accepted_tokens: u64,

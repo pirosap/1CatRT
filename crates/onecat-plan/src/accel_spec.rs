@@ -384,7 +384,7 @@ pub(crate) fn resolve_spec(
             0,
         );
     }
-    let k = config.mtp_steps.min(7);
+    let k = config.mtp_steps.min(15);
     let n_layers = model_cfg.num_hidden_layers;
     match model_cfg.family {
         ModelFamily::Qwen4Moe => {

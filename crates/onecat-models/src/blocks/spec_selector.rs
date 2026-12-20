@@ -323,7 +323,7 @@ impl SpecCandidateSelector {
                 } else {
                     0
                 };
-                ops_spec::local_topk_fp16(
+                ops_spec::local_topk_fast_fp16(
                     &OnecatLocalTopkDesc {
                         logits: lm_head.logits_ptr(),
                         temperatures: ptr::null(),
@@ -348,6 +348,8 @@ impl SpecCandidateSelector {
                         rows_per_seq: 1,
                         logits_fp32: false,
                     },
+                    ws_ptr,
+                    ws_bytes,
                     stream,
                 )?;
                 row_off += chunk;

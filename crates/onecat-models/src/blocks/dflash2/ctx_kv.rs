@@ -130,6 +130,7 @@ impl DFlash2Shared {
             };
             linear_forward_m8_or_fast(
                 &self.fc,
+                self.nvfp4_fc.as_ref(),
                 m8_fc,
                 sess,
                 DevicePtr::from_buf(scratch.d_aux_cat),
@@ -248,7 +249,37 @@ impl DFlash2Shared {
             //    for arbitrary `cur_toks` (including long prefill chunks!).
             for (d, l) in self.layers.iter().enumerate() {
                 let mut kv_fused = false;
-                if dflash2_allow_qpn8_ctx_gemm(scratch.allow_global_bss, cur_toks_i32)
+                if cur_toks_i32 <= 64
+                    && let Some(ref nw) = l.nvfp4_kv_ctx
+                {
+                    let ws = [&nw.weight];
+                    let outs = [
+                        (DeviceMutPtr::from_buf(scratch.d_draft_k), l.m8_kv_ctx_ns[0]),
+                        (DeviceMutPtr::from_buf(scratch.d_draft_v), l.m8_kv_ctx_ns[1]),
+                    ];
+                    let (ran, _) = try_forward_dense_linear_ex(
+                        sess,
+                        &DenseLinearExCall {
+                            a_fp16: DevicePtr::from_buf(scratch.d_ctx_hidden),
+                            a_k16: DevicePtr::null(),
+                            weights: &ws,
+                            outputs: &outs,
+                            out_k16: DeviceMutPtr::null(),
+                            ba_tail: None,
+                            dp: None,
+                            num_tokens: cur_toks_i32,
+                            fuse_silu_mul: false,
+                            ws_ptr,
+                            ws_bytes,
+                        },
+                        stream,
+                    )?;
+                    if ran {
+                        kv_fused = true;
+                    }
+                }
+                if !kv_fused
+                    && dflash2_allow_qpn8_ctx_gemm(scratch.allow_global_bss, cur_toks_i32)
                     && let Some(ref pw) = l.m8_kv_ctx
                     && (cur_toks_i32 <= 40 || (cur_toks_i32 <= 128 && pw.n >= 4096))
                 {

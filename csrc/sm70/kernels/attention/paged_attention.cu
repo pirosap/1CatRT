@@ -1082,6 +1082,18 @@ OnecatStatus dispatch_paged_attn_dim_codec(OnecatSession sess,
           desc, gate, gate_applied, cu_stream);
     }
   }
+  if constexpr (kHeadDim != 256) {
+    // Route DFlash-2 K<=15 verify (max_q_len <= 16) and small-grid tail prefills
+    // to multi-CTA Split-K GQA decode so all 80 V100 SMs stay saturated at long KV.
+    const int64_t prefill_q_tiles = (max_group_queries64 + 63) / 64;
+    const int64_t prefill_ctas = static_cast<int64_t>(desc->num_seqs) *
+                                 desc->num_kv_heads * prefill_q_tiles;
+    if (desc->max_q_len > 8 && desc->max_q_len <= 32 &&
+        max_group_queries64 >= 4 && prefill_ctas <= 16) {
+      return onecat::paged_attn_detail::launch_paged_gqa_decode(
+          desc, gate, gate_applied, cu_stream);
+    }
+  }
   if (desc->max_q_len <= 8) {
     const int32_t max_group_queries = static_cast<int32_t>(max_group_queries64);
 

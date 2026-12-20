@@ -76,11 +76,15 @@ pub(crate) fn resolve_mtp_steps(
     fallback: usize,
 ) -> Result<usize> {
     if let Some(k) = requested {
-        anyhow::ensure!(k <= 7, "--mtp-steps must be in 0..=7");
+        anyhow::ensure!(k <= 15, "--mtp-steps must be in 0..=15");
         return Ok(k);
     }
     Ok(if onecat_plan::pack_has_dflash2(pack) {
-        7
+        if pack.join("muse_glimmer_meta.json").is_file() {
+            15
+        } else {
+            7
+        }
     } else {
         fallback
     })
@@ -588,7 +592,7 @@ mod tests {
         assert_eq!(resolve_mtp_steps(Some(7), &legacy_df, 4).unwrap(), 7);
         assert_eq!(resolve_mtp_steps(Some(5), &legacy_df, 4).unwrap(), 5);
         assert_eq!(resolve_mtp_steps(Some(0), &legacy_df, 4).unwrap(), 0);
-        assert!(resolve_mtp_steps(Some(8), &legacy_df, 4).is_err());
+        assert!(resolve_mtp_steps(Some(16), &legacy_df, 4).is_err());
 
         // 2. Partial pack_meta.json (`has_mtp: true` only) + dflash2.meta + weight_packed.
         let partial_df = dir.0.join("partial_df");

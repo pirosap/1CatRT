@@ -6476,6 +6476,12 @@ unsafe extern "C" {
         desc: *const OnecatP2pArConvRmsNormDesc,
         stream: OnecatStream,
     ) -> OnecatStatus;
+    pub fn onecat_comm_1stage_push_df_conv_rmsnorm_fp16(
+        comm: OnecatComm,
+        desc: *const OnecatP2pArConvRmsNormDesc,
+        tmp_ar: *mut c_void,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
 
     // --- ops_gemm.h ---
     pub fn onecat_gemm_fp16(
@@ -8047,6 +8053,12 @@ unsafe extern "C" {
     ) -> OnecatStatus;
     pub fn onecat_local_topk_fp16(
         desc: *const OnecatLocalTopkDesc,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
+    pub fn onecat_local_topk_fast_fp16(
+        desc: *const OnecatLocalTopkDesc,
+        workspace: *mut c_void,
+        workspace_bytes: usize,
         stream: OnecatStream,
     ) -> OnecatStatus;
     pub fn onecat_tp_merge_topk_and_sample(

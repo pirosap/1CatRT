@@ -507,3 +507,25 @@ pub fn p2p_ll_ar_conv_rmsnorm(
     check(unsafe { ffi::onecat_p2p_ll_ar_conv_rmsnorm(handle.as_raw(), desc, stream) })?;
     Ok(())
 }
+
+#[inline]
+pub fn try_push_df_conv_rmsnorm_fp16(
+    comm: &Comm,
+    desc: &OnecatP2pArConvRmsNormDesc,
+    tmp_ar: DeviceMutPtr,
+    stream: OnecatStream,
+) -> Result<bool> {
+    let st = unsafe {
+        ffi::onecat_comm_1stage_push_df_conv_rmsnorm_fp16(
+            comm.raw(),
+            desc,
+            tmp_ar.as_mut_ptr(),
+            stream,
+        )
+    };
+    if st == ffi::OnecatStatus::ONECAT_ERR_UNSUPPORTED {
+        return Ok(false);
+    }
+    check(st)?;
+    Ok(true)
+}

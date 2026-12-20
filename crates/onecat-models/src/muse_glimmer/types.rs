@@ -36,6 +36,7 @@ pub fn muse_glimmer_spec_widths_for_bucket(max_k: usize, bucket_size: usize) -> 
         5 => vec![5, 3, 1],
         6 => vec![6, 3, 1],
         7 => vec![7, 4, 2, 1],
+        k if k >= 12 => vec![k, 7, 4, 2, 1],
         k => vec![k, (k / 2).max(1), 1],
     }
 }

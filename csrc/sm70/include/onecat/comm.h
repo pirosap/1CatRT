@@ -222,6 +222,12 @@ typedef struct OnecatP2pArConvRmsNormDesc {
 OnecatStatus onecat_p2p_ll_ar_conv_rmsnorm(
     void* handle, const OnecatP2pArConvRmsNormDesc* desc, OnecatStream stream);
 
+// 1-stage sentinel-push TP2 P2P AllReduce + DFlash-2 grouped causal conv (taps=2, group=16)
+// + BF16-RNE FP32 residual update + RMSNorm for arbitrary H <= 8192 (e.g. H=6656).
+OnecatStatus onecat_comm_1stage_push_df_conv_rmsnorm_fp16(
+    OnecatComm comm, const OnecatP2pArConvRmsNormDesc* desc,
+    void* tmp_ar, OnecatStream stream);
+
 #ifdef __cplusplus
 }
 #endif

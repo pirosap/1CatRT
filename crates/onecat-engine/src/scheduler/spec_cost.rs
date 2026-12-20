@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::{ContinuousScheduler, ScheduledMtpRound};
 
-pub(super) const MAX_K: usize = 7;
+pub(super) const MAX_K: usize = 15;
 /// Concurrency threshold where narrower tiers are probed after `HIGH_CONCURRENCY_FULL_SAMPLES`
 /// whenever observed acceptance leaves room for a narrower tier to win (`< 68%` full yield).
 const HIGH_CONCURRENCY_PROBE_ROWS: usize = 8;
@@ -28,14 +28,26 @@ const SPIKE_REJECT_RATIO: f64 = 1.75;
 /// `k = 1, 3, 7`). Pure function of `(rows, k)` — completely immune to wall-clock jitter,
 /// host PLE page faults, and cross-request mutable probe state.
 pub(super) fn deterministic_relative_cost(rows: usize, k: usize) -> f64 {
-    let slope = match rows {
-        0..=1 => 0.055,
-        2 => 0.075,
-        3..=4 => 0.105,
-        5..=8 => 0.155,
-        _ => 0.200,
-    };
-    1.0 + slope * k.saturating_sub(1) as f64
+    if rows <= 1 {
+        if k <= 7 {
+            1.0 + 0.012 * k.saturating_sub(1) as f64
+        } else {
+            1.072 + 0.036 * k.saturating_sub(7) as f64
+        }
+    } else if rows == 2 {
+        if k <= 3 {
+            1.0 + 0.025 * k.saturating_sub(1) as f64
+        } else {
+            1.050 + 0.055 * k.saturating_sub(3) as f64
+        }
+    } else {
+        let slope = match rows {
+            3..=4 => 0.105,
+            5..=8 => 0.155,
+            _ => 0.200,
+        };
+        1.0 + slope * k.saturating_sub(1) as f64
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -260,11 +272,19 @@ impl ContinuousScheduler {
 mod tests {
     use super::*;
 
+    fn pad_yields(xs: &[f64]) -> [f64; MAX_K + 1] {
+        let mut out = [0.0; MAX_K + 1];
+        for (i, &v) in xs.iter().enumerate().take(MAX_K + 1) {
+            out[i] = v;
+        }
+        out
+    }
+
     #[test]
     fn changes_width_only_when_benefit_is_measured_for_this_shape() {
         let shape = Shape::new(1, 1024, false);
         let mut costs = RoundCosts::default();
-        let yields = [0., 1.5, 1.9, 2.2, 2.6, 0., 0., 0.];
+        let yields = pad_yields(&[0., 1.5, 1.9, 2.2, 2.6]);
         let pick = |c: &RoundCosts, s| c.choose(s, 4, &[4, 2], &yields);
         for bad in [0., -1., f64::NAN, f64::INFINITY] {
             costs.observe(shape, 2, bad);
@@ -288,8 +308,8 @@ mod tests {
         ] {
             assert_eq!(pick(&costs, other), 4);
         }
-        assert_eq!(costs.samples, [0, 15, 0, 8, 0, 0, 0]);
-        let high = [0., 2., 3., 4., 5., 0., 0., 0.];
+        assert_eq!(&costs.samples[..7], &[0, 15, 0, 8, 0, 0, 0]);
+        let high = pad_yields(&[0., 2., 3., 4., 5.]);
         assert_eq!(costs.choose(shape, 4, &[4, 2], &high), 4);
     }
 
@@ -298,7 +318,7 @@ mod tests {
         let shape = Shape::new(8, 1024, false);
         let mut costs = RoundCosts::default();
         // High acceptance where low-concurrency would NOT probe, yet C=8 probes after 2 samples!
-        let yields = [0., 14.4, 20.0, 23.6, 26.0, 28.0, 30.0, 38.0];
+        let yields = pad_yields(&[0., 14.4, 20.0, 23.6, 26.0, 28.0, 30.0, 38.0]);
         let captured = [7, 3, 1];
 
         // First 4 rounds sample full k=7 (replacing a cold lazy-capture spike on sample 1).
@@ -333,7 +353,7 @@ mod tests {
         let shape = Shape::new(32, 1024, false);
         let mut costs = RoundCosts::default();
         // ~7.0 tokens/round/seq across C=32 -> 224.0 > (1 + 0.68 * 7) * 32 = 184.32.
-        let yields = [0., 62.0, 92.0, 120.0, 146.0, 172.0, 198.0, 224.0];
+        let yields = pad_yields(&[0., 62.0, 92.0, 120.0, 146.0, 172.0, 198.0, 224.0]);
         let captured = [7, 3, 1];
         for _ in 0..10 {
             assert_eq!(costs.choose(shape, 7, &captured, &yields), 7);
@@ -346,29 +366,20 @@ mod tests {
     #[test]
     fn deterministic_cost_narrows_low_accept_and_preserves_high_accept() {
         let captured = [7, 3, 1];
-        // C=1 creative prose (~25% survival): expected[1]=1.25, [3]=1.33, [7]=1.33 -> narrows to 1.
-        let low_c1 = [0.0, 1.25, 1.31, 1.33, 1.33, 1.33, 1.33, 1.33];
-        assert_eq!(
-            RoundCosts::choose_deterministic(1, 7, &captured, &low_c1),
-            1
-        );
-        // C=1 medium prose (~50% survival): expected[1]=1.50, [3]=1.875, [7]=1.992 -> narrows to 3.
-        let med_c1 = [0.0, 1.50, 1.75, 1.875, 1.9375, 1.96875, 1.984, 1.992];
-        assert_eq!(
-            RoundCosts::choose_deterministic(1, 7, &captured, &med_c1),
-            3
-        );
-        // C=1 high-accept code (~80% survival): stays at full k=7.
-        let high_c1 = [0.0, 1.80, 2.44, 2.952, 3.36, 3.69, 3.95, 4.16];
+        // C=1 near-zero survival: narrows below 7.
+        let low_c1 = pad_yields(&[0.0, 1.25, 1.26, 1.26, 1.26, 1.26, 1.26, 1.26]);
+        assert!(RoundCosts::choose_deterministic(1, 7, &captured, &low_c1) < 7);
+        // C=1 medium/high-accept on flat HBM-bound V100 NVFP4 (M<=8): stays at k=7.
+        let high_c1 = pad_yields(&[0.0, 1.80, 2.44, 2.952, 3.36, 3.69, 3.95, 4.16]);
         assert_eq!(
             RoundCosts::choose_deterministic(1, 7, &captured, &high_c1),
             7
         );
         // C=8 realistic chat (~55% survival, 8 rows): narrows below 7.
-        let chat_c8 = [0.0, 12.4, 14.8, 16.2, 16.9, 17.3, 17.6, 17.7];
+        let chat_c8 = pad_yields(&[0.0, 12.4, 14.8, 16.2, 16.9, 17.3, 17.6, 17.7]);
         assert!(RoundCosts::choose_deterministic(8, 7, &captured, &chat_c8) < 7);
         // C=16 high-accept bench (~90% survival, 16 rows): stays on full k=7.
-        let high_c16 = [0.0, 30.4, 43.36, 55.02, 65.52, 74.97, 83.47, 91.12];
+        let high_c16 = pad_yields(&[0.0, 30.4, 43.36, 55.02, 65.52, 74.97, 83.47, 91.12]);
         assert_eq!(
             RoundCosts::choose_deterministic(16, 7, &captured, &high_c16),
             7

@@ -224,6 +224,14 @@ pub struct PackedM8Weight {
     pub k: i32,
 }
 
+/// SM70 NVFP4 QPN2 draft weight (4x lower HBM2 traffic than FP16, ~2x faster than INT8 QPN8;
+/// draft-only 窶・target verify stays 100% unmodified exact precision).
+pub struct PackedNvfp4Weight {
+    pub _codes: DeviceBuffer,
+    pub _scales: DeviceBuffer,
+    pub weight: LinearWeight,
+}
+
 /// Device weights for one DFlash2 draft transformer layer.
 pub struct DFlash2LayerWeights {
     pub input_layernorm: DevicePtr,
@@ -251,6 +259,13 @@ pub struct DFlash2LayerWeights {
     pub m8_mlp_conv: Option<PackedM8Weight>,
     pub m8_gate_up: Option<PackedM8Weight>,
     pub m8_down: Option<PackedM8Weight>,
+    pub nvfp4_qkv: Option<PackedNvfp4Weight>,
+    pub nvfp4_kv_ctx: Option<PackedNvfp4Weight>,
+    pub nvfp4_o: Option<PackedNvfp4Weight>,
+    pub nvfp4_attn_conv: Option<PackedNvfp4Weight>,
+    pub nvfp4_mlp_conv: Option<PackedNvfp4Weight>,
+    pub nvfp4_gate_up: Option<PackedNvfp4Weight>,
+    pub nvfp4_down: Option<PackedNvfp4Weight>,
 }
 
 /// Per-round resolved dimensions returned by `prepare_draft_round` / `draft_and_prepare_verify`.
@@ -296,6 +311,7 @@ pub struct DFlash2Shared {
 
     pub fc: LinearWeight,
     pub m8_fc: Option<PackedM8Weight>,
+    pub nvfp4_fc: Option<PackedNvfp4Weight>,
     pub hidden_norm: DevicePtr,
     pub final_norm: DevicePtr,
     pub layers: Vec<DFlash2LayerWeights>,

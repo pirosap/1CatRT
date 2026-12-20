@@ -415,6 +415,19 @@ pub fn local_topk_fp16(desc: &OnecatLocalTopkDesc, stream: OnecatStream) -> Resu
 }
 
 #[inline]
+pub fn local_topk_fast_fp16(
+    desc: &OnecatLocalTopkDesc,
+    workspace: DeviceMutPtr,
+    workspace_bytes: usize,
+    stream: OnecatStream,
+) -> Result<()> {
+    check(unsafe {
+        ffi::onecat_local_topk_fast_fp16(desc, workspace.as_mut_ptr(), workspace_bytes, stream)
+    })?;
+    Ok(())
+}
+
+#[inline]
 pub fn tp_merge_topk_and_sample(
     desc: &OnecatTpMergeSampleDesc,
     stream: OnecatStream,

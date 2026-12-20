@@ -44,7 +44,7 @@ use self::vision::MuseGlimmerVisionState;
 
 const FP16_ONE_BITS: u16 = 0x3C00;
 const DFLASH2_MAX_BATCH_CAP: usize = 32;
-const DFLASH2_MAX_STEPS_CAP: usize = 7;
+const DFLASH2_MAX_STEPS_CAP: usize = 15;
 
 pub struct MuseGlimmerRank {
     shared: Arc<MuseGlimmerShared>,

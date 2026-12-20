@@ -174,8 +174,8 @@ impl SM70ExecutionPlan {
                 config.block_size
             );
         }
-        if config.mtp_steps > 7 {
-            bail!("mtp_steps must be in 0..=7 (got {})", config.mtp_steps);
+        if config.mtp_steps > 15 {
+            bail!("mtp_steps must be in 0..=15 (got {})", config.mtp_steps);
         }
         if !(config.hicache_cpu_gb >= 0.0 && config.hicache_cpu_gb.is_finite()) {
             bail!(

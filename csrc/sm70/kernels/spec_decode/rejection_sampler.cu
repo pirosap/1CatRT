@@ -447,6 +447,229 @@ __device__ __forceinline__ void fp16_pass2_elem(
   }
 }
 
+
+// ============================================================================
+// Fast 2-Stage Multi-CTA Exact Local Top-K (FP16, K <= 32, no LSE/probe)
+// Saturates all 80 Volta SMs for small num_rows (e.g. DFlash-2 draft K=7..15).
+// Stage 1: grid=(num_splits, num_rows), 256 threads/CTA, <= 2 uint4 (16 FP16)
+//          per thread -> 1 single streaming HBM read, zero histogram atomics,
+//          100% bit-exact including NaN/-inf filtering & smallest-id ties.
+// Stage 2: grid=(num_rows), 256 threads/CTA -> merges num_splits * k <= 512.
+// ============================================================================
+
+__global__ __launch_bounds__(256, 4) void local_topk_split_stage1_fp16_kernel(
+    const __half* __restrict__ logits, uint32_t* __restrict__ out_keys,
+    int32_t* __restrict__ out_ids, int32_t local_vocab_size,
+    int32_t chunk_elems, int32_t num_splits, int32_t k) {
+  constexpr int kThreads = 256;
+  constexpr int kWarps = kThreads / 32;
+  __shared__ uint32_t s_key[512];
+  __shared__ int32_t s_id[512];
+  __shared__ uint32_t s_warp_cnt[kWarps];
+  __shared__ uint32_t s_cnt;
+
+  const int32_t sp = static_cast<int32_t>(blockIdx.x);
+  const int32_t row = static_cast<int32_t>(blockIdx.y);
+  const int32_t tid = static_cast<int32_t>(threadIdx.x);
+  const int32_t warp = tid >> 5;
+  const int32_t lane = tid & 31;
+
+  const int32_t start = sp * chunk_elems;
+  const int32_t end =
+      (start + chunk_elems < local_vocab_size) ? (start + chunk_elems) : local_vocab_size;
+  const __half* row_ptr =
+      logits + static_cast<int64_t>(row) * static_cast<int64_t>(local_vocab_size);
+
+  uint16_t ords[16];
+  int32_t idxs[16];
+  uint16_t tmax = 0u;
+
+  const int32_t base0 = start + (tid << 3);
+  if (base0 + 7 < end) {
+    const uint4 r = __ldg(reinterpret_cast<const uint4*>(row_ptr + base0));
+    const uint16_t b[8] = {
+        static_cast<uint16_t>(r.x & 0xFFFFu), static_cast<uint16_t>(r.x >> 16),
+        static_cast<uint16_t>(r.y & 0xFFFFu), static_cast<uint16_t>(r.y >> 16),
+        static_cast<uint16_t>(r.z & 0xFFFFu), static_cast<uint16_t>(r.z >> 16),
+        static_cast<uint16_t>(r.w & 0xFFFFu), static_cast<uint16_t>(r.w >> 16),
+    };
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+      const uint16_t o = fp16_to_ordered_u16(b[e]);
+      ords[e] = (o > kFp16NegInfOrd) ? o : 0u;
+      idxs[e] = base0 + e;
+      if (ords[e] > tmax) tmax = ords[e];
+    }
+  } else {
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+      const int32_t ix = base0 + e;
+      uint16_t o = 0u;
+      if (ix < end) {
+        o = fp16_to_ordered_u16(__half_as_ushort(__ldg(row_ptr + ix)));
+        if (o <= kFp16NegInfOrd) o = 0u;
+      }
+      ords[e] = o;
+      idxs[e] = ix;
+      if (o > tmax) tmax = o;
+    }
+  }
+
+  const int32_t base1 = start + ((tid + kThreads) << 3);
+  if (base1 + 7 < end) {
+    const uint4 r = __ldg(reinterpret_cast<const uint4*>(row_ptr + base1));
+    const uint16_t b[8] = {
+        static_cast<uint16_t>(r.x & 0xFFFFu), static_cast<uint16_t>(r.x >> 16),
+        static_cast<uint16_t>(r.y & 0xFFFFu), static_cast<uint16_t>(r.y >> 16),
+        static_cast<uint16_t>(r.z & 0xFFFFu), static_cast<uint16_t>(r.z >> 16),
+        static_cast<uint16_t>(r.w & 0xFFFFu), static_cast<uint16_t>(r.w >> 16),
+    };
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+      const uint16_t o = fp16_to_ordered_u16(b[e]);
+      ords[8 + e] = (o > kFp16NegInfOrd) ? o : 0u;
+      idxs[8 + e] = base1 + e;
+      if (ords[8 + e] > tmax) tmax = ords[8 + e];
+    }
+  } else {
+#pragma unroll
+    for (int e = 0; e < 8; ++e) {
+      const int32_t ix = base1 + e;
+      uint16_t o = 0u;
+      if (ix < end) {
+        o = fp16_to_ordered_u16(__half_as_ushort(__ldg(row_ptr + ix)));
+        if (o <= kFp16NegInfOrd) o = 0u;
+      }
+      ords[8 + e] = o;
+      idxs[8 + e] = ix;
+      if (o > tmax) tmax = o;
+    }
+  }
+
+  // Exact k-th largest per-thread max is a provable lower bound on the chunk's k-th largest item.
+  s_key[tid] = static_cast<uint32_t>(tmax);
+  s_id[tid] = (tmax > kFp16NegInfOrd) ? tid : -1;
+  __syncthreads();
+  bitonic_sort_desc<uint32_t>(s_key, s_id, 256u, tid, kThreads);
+
+  const uint32_t cutoff = s_key[k - 1];
+  if (tid == 0) s_cnt = 0u;
+  __syncthreads();
+
+  // Pass A: collect all elements strictly > cutoff (at most (k - 1) * 16 <= 496 < 512).
+#pragma unroll
+  for (int e = 0; e < 16; ++e) {
+    const uint32_t o = static_cast<uint32_t>(ords[e]);
+    if (o > kFp16NegInfOrd && o > cutoff) {
+      const uint32_t pos = atomicAdd(&s_cnt, 1u);
+      if (pos < 512u) {
+        s_key[pos] = o;
+        s_id[pos] = idxs[e];
+      }
+    }
+  }
+  __syncthreads();
+
+  uint32_t cand_cnt = (s_cnt < 512u) ? s_cnt : 512u;
+
+  // Pass B: deterministically collect up to (k - cand_cnt) smallest-index ties == cutoff.
+  if (cand_cnt < static_cast<uint32_t>(k) && cutoff > kFp16NegInfOrd) {
+    for (int half_p = 0; half_p < 2 && cand_cnt < static_cast<uint32_t>(k); ++half_p) {
+      const uint32_t need = static_cast<uint32_t>(k) - cand_cnt;
+      uint32_t my_eq = 0u;
+#pragma unroll
+      for (int e = 0; e < 8; ++e) {
+        if (static_cast<uint32_t>(ords[half_p * 8 + e]) == cutoff) ++my_eq;
+      }
+      uint32_t scan = my_eq;
+#pragma unroll
+      for (int off = 1; off < 32; off <<= 1) {
+        const uint32_t up = __shfl_up_sync(0xFFFFFFFFu, scan, off);
+        if (lane >= off) scan += up;
+      }
+      if (lane == 31) s_warp_cnt[warp] = scan;
+      __syncthreads();
+      uint32_t warp_base = 0u;
+      for (int w = 0; w < warp; ++w) warp_base += s_warp_cnt[w];
+      uint32_t total_eq = 0u;
+      for (int w = 0; w < kWarps; ++w) total_eq += s_warp_cnt[w];
+
+      uint32_t my_off = warp_base + (scan - my_eq);
+      if (my_eq > 0u && my_off < need) {
+#pragma unroll
+        for (int e = 0; e < 8; ++e) {
+          if (static_cast<uint32_t>(ords[half_p * 8 + e]) == cutoff && my_off < need) {
+            const uint32_t dst = cand_cnt + my_off;
+            if (dst < 512u) {
+              s_key[dst] = cutoff;
+              s_id[dst] = idxs[half_p * 8 + e];
+            }
+            ++my_off;
+          }
+        }
+      }
+      cand_cnt += (total_eq < need) ? total_eq : need;
+      __syncthreads();
+    }
+  }
+
+  uint32_t n_pow2 = 1u;
+  while (n_pow2 < cand_cnt) n_pow2 <<= 1;
+  while (n_pow2 < static_cast<uint32_t>(k)) n_pow2 <<= 1;
+  for (uint32_t i = cand_cnt + static_cast<uint32_t>(tid); i < n_pow2;
+       i += static_cast<uint32_t>(kThreads)) {
+    s_key[i] = 0u;
+    s_id[i] = -1;
+  }
+  __syncthreads();
+
+  if (n_pow2 > 1u) {
+    bitonic_sort_desc<uint32_t>(s_key, s_id, n_pow2, tid, kThreads);
+  }
+
+  if (tid < k) {
+    const int64_t out_off =
+        (static_cast<int64_t>(row) * num_splits + sp) * k + tid;
+    out_keys[out_off] = (static_cast<uint32_t>(tid) < cand_cnt) ? s_key[tid] : 0u;
+    out_ids[out_off] = (static_cast<uint32_t>(tid) < cand_cnt) ? s_id[tid] : -1;
+  }
+}
+
+__global__ __launch_bounds__(256, 4) void local_topk_split_stage2_fp16_kernel(
+    const uint32_t* __restrict__ in_keys, const int32_t* __restrict__ in_ids,
+    float* __restrict__ out_vals, int32_t* __restrict__ out_ids,
+    int32_t n_in, int32_t n_pow2, int32_t k, int32_t vocab_offset) {
+  __shared__ uint32_t s_key[512];
+  __shared__ int32_t s_id[512];
+  const int32_t row = static_cast<int32_t>(blockIdx.x);
+  const int32_t tid = static_cast<int32_t>(threadIdx.x);
+  const int64_t row_off = static_cast<int64_t>(row) * n_in;
+
+  for (int32_t i = tid; i < n_pow2; i += 256) {
+    if (i < n_in) {
+      s_key[i] = in_keys[row_off + i];
+      s_id[i] = in_ids[row_off + i];
+    } else {
+      s_key[i] = 0u;
+      s_id[i] = -1;
+    }
+  }
+  __syncthreads();
+
+  if (n_pow2 > 1) {
+    bitonic_sort_desc<uint32_t>(s_key, s_id, static_cast<uint32_t>(n_pow2), tid, 256);
+  }
+
+  if (tid < k) {
+    const int32_t loc = s_id[tid];
+    const float val =
+        (loc >= 0) ? ordered_u16_to_f32(static_cast<uint16_t>(s_key[tid])) : -INFINITY;
+    const int32_t gid = (loc >= 0) ? (vocab_offset + loc) : -1;
+    out_vals[static_cast<int64_t>(row) * k + tid] = val;
+    out_ids[static_cast<int64_t>(row) * k + tid] = gid;
+  }
+}
+
 __global__ __launch_bounds__(512, 1) void local_topk_fp16_kernel(
     OnecatLocalTopkDesc a) {
   constexpr int kThreads = 512, kWarps = kThreads / 32;
@@ -1384,6 +1607,67 @@ OnecatStatus onecat_local_topk_fp16(const OnecatLocalTopkDesc* desc,
   }
   return onecat::detail::check_cuda(cudaGetLastError(),
                                     "onecat_local_topk_fp16");
+}
+
+OnecatStatus onecat_local_topk_fast_fp16(const OnecatLocalTopkDesc* desc,
+                                         void* workspace,
+                                         size_t workspace_bytes,
+                                         OnecatStream stream) {
+  if (desc == nullptr || desc->num_rows < 0 || desc->local_vocab_size <= 0 ||
+      desc->logits == nullptr) {
+    onecat::detail::set_last_error("onecat_local_topk_fast_fp16: invalid desc/dims");
+    return ONECAT_ERR_INVALID_ARG;
+  }
+  if (desc->num_rows == 0) return ONECAT_OK;
+  const bool fast_ok =
+      !desc->logits_fp32 && desc->k >= 1 && desc->k <= 32 &&
+      desc->num_rows <= 64 && desc->local_vocab_size >= 16384 &&
+      desc->out_local_lse == nullptr && desc->out_packed == nullptr &&
+      desc->probe_token_ids == nullptr && desc->out_topk_vals != nullptr &&
+      desc->out_topk_ids != nullptr && workspace != nullptr &&
+      ((reinterpret_cast<uintptr_t>(desc->logits) & 15u) == 0u) &&
+      ((desc->local_vocab_size & 7) == 0);
+  if (fast_ok) {
+    constexpr int32_t kMaxChunk = 4096;
+    const int32_t num_splits = (desc->local_vocab_size + kMaxChunk - 1) / kMaxChunk;
+    const int32_t chunk_elems =
+        (((desc->local_vocab_size + num_splits - 1) / num_splits) + 7) & ~7;
+    const int32_t n_in = num_splits * desc->k;
+    const size_t keys_bytes =
+        ((static_cast<size_t>(desc->num_rows) * static_cast<size_t>(n_in) * sizeof(uint32_t)) +
+         255u) &
+        ~static_cast<size_t>(255u);
+    const size_t ids_bytes =
+        static_cast<size_t>(desc->num_rows) * static_cast<size_t>(n_in) * sizeof(int32_t);
+    if (chunk_elems <= kMaxChunk && n_in <= 512 && keys_bytes + ids_bytes <= workspace_bytes) {
+      onecat::detail::ScopedDevice dev_guard(
+          onecat::detail::unwrap_stream_device(stream));
+      if (dev_guard.err != cudaSuccess) {
+        return onecat::detail::check_cuda(dev_guard.err, "onecat_local_topk_fast_fp16(dev)");
+      }
+      cudaStream_t cu_stream = onecat::detail::unwrap_stream(stream);
+      auto* tmp_keys = static_cast<uint32_t*>(workspace);
+      auto* tmp_ids =
+          reinterpret_cast<int32_t*>(static_cast<uint8_t*>(workspace) + keys_bytes);
+      const dim3 grid1(static_cast<unsigned int>(num_splits),
+                       static_cast<unsigned int>(desc->num_rows));
+      local_topk_split_stage1_fp16_kernel<<<grid1, 256, 0, cu_stream>>>(
+          static_cast<const __half*>(desc->logits), tmp_keys, tmp_ids,
+          desc->local_vocab_size, chunk_elems, num_splits, desc->k);
+      OnecatStatus st = onecat::detail::check_cuda(
+          cudaGetLastError(), "onecat_local_topk_fast_fp16(stage1)");
+      if (st != ONECAT_OK) return st;
+      int32_t n_pow2 = 1;
+      while (n_pow2 < n_in) n_pow2 <<= 1;
+      local_topk_split_stage2_fp16_kernel<<<static_cast<unsigned int>(desc->num_rows),
+                                            256, 0, cu_stream>>>(
+          tmp_keys, tmp_ids, desc->out_topk_vals, desc->out_topk_ids,
+          n_in, n_pow2, desc->k, desc->vocab_offset);
+      return onecat::detail::check_cuda(
+          cudaGetLastError(), "onecat_local_topk_fast_fp16(stage2)");
+    }
+  }
+  return onecat_local_topk_fp16(desc, stream);
 }
 
 OnecatStatus onecat_tp_merge_topk_and_sample(

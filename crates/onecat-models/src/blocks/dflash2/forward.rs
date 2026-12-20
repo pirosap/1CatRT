@@ -89,6 +89,12 @@ impl SharedDFlash2Engine {
             && sh.conv_group_size == 16
             && (num_tokens % 8) == 0
             && p2p_ll.is_some();
+        let can_fused_tp2_push_df_ar = sh.host.tp_size == 2
+            && h <= 8192
+            && (h % 16) == 0
+            && sh.conv_taps == 2
+            && sh.conv_group_size == 16
+            && comm.is_some();
 
         // 1. Embed query block `[anchor, mask_1..mask_{active_k}]` -> FP32 residual + layer 0 norm.
         ops_tensor::embedding_lookup_fp16(
@@ -138,6 +144,7 @@ impl SharedDFlash2Engine {
             // 2a. attention_conv.prepare
             linear_forward_m8_or_fast(
                 &l.attn_conv_proj,
+                l.nvfp4_attn_conv.as_ref(),
                 l.m8_attn_conv.as_ref(),
                 sess,
                 DevicePtr::from_buf(&self.d_draft_hidden),
@@ -286,6 +293,7 @@ impl SharedDFlash2Engine {
             };
             linear_forward_m8_or_fast(
                 &l.o_proj,
+                l.nvfp4_o.as_ref(),
                 l.m8_o.as_ref(),
                 sess,
                 DevicePtr::from_buf(&self.d_draft_attn_out),
@@ -328,6 +336,39 @@ impl SharedDFlash2Engine {
                     stream,
                 )?;
             } else {
+                let fused_tp2_ok = if can_fused_tp2_push_df_ar
+                    && let Some(comm_ref) = comm
+                {
+                    ops_comm::try_push_df_conv_rmsnorm_fp16(
+                        comm_ref,
+                        &OnecatP2pArConvRmsNormDesc {
+                            partial: self.d_draft_hidden.as_ptr(),
+                            delta: DevicePtr::from_buf_offset(
+                                &self.d_draft_conv_delta,
+                                (delta_side1_off as usize) * 2,
+                            )
+                            .as_ptr(),
+                            base: attn_base1.as_ptr(),
+                            residual_f32: self.d_draft_residual.as_ptr(),
+                            norm_weight: l.post_attention_layernorm.as_ptr(),
+                            row_scales: ptr::null(),
+                            out_norm: self.d_draft_hidden.as_mut_ptr(),
+                            out_res_f32: self.d_draft_residual.as_mut_ptr(),
+                            num_tokens,
+                            hidden_size: h,
+                            block_size: k1 as i32,
+                            d_stride0: delta_row_stride,
+                            d_stride1: sh.conv_num_groups,
+                            residual_scale: attn_res_scale,
+                            eps: sh.host.rms_eps,
+                        },
+                        DeviceMutPtr::from_buf(&self.d_draft_conv_out),
+                        stream,
+                    )?
+                } else {
+                    false
+                };
+                if !fused_tp2_ok {
                 if sh.host.tp_size > 1 {
                     ops_comm::all_reduce(
                         require_comm(comm, "DFlash2 attn all_reduce")?,
@@ -372,11 +413,13 @@ impl SharedDFlash2Engine {
                     },
                     stream,
                 )?;
+                }
             }
 
             // 2e. mlp_conv.prepare + SwiGLU + down_proj + AllReduce + mlp_conv.finish + next/final norm.
             linear_forward_m8_or_fast(
                 &l.mlp_conv_proj,
+                l.nvfp4_mlp_conv.as_ref(),
                 l.m8_mlp_conv.as_ref(),
                 sess,
                 DevicePtr::from_buf(&self.d_draft_hidden),
@@ -409,6 +452,7 @@ impl SharedDFlash2Engine {
             )?;
             linear_forward_m8_or_fast(
                 &l.gate_up_proj,
+                l.nvfp4_gate_up.as_ref(),
                 l.m8_gate_up.as_ref(),
                 sess,
                 DevicePtr::from_buf(&self.d_draft_conv_out),
@@ -430,6 +474,7 @@ impl SharedDFlash2Engine {
             )?;
             linear_forward_m8_or_fast(
                 &l.down_proj,
+                l.nvfp4_down.as_ref(),
                 l.m8_down.as_ref(),
                 sess,
                 DevicePtr::from_buf(&self.d_draft_mlp_mid),
@@ -474,6 +519,39 @@ impl SharedDFlash2Engine {
                     stream,
                 )?;
             } else {
+                let fused_tp2_ok = if can_fused_tp2_push_df_ar
+                    && let Some(comm_ref) = comm
+                {
+                    ops_comm::try_push_df_conv_rmsnorm_fp16(
+                        comm_ref,
+                        &OnecatP2pArConvRmsNormDesc {
+                            partial: self.d_draft_hidden.as_ptr(),
+                            delta: DevicePtr::from_buf_offset(
+                                &self.d_draft_conv_delta,
+                                (delta_side1_off as usize) * 2,
+                            )
+                            .as_ptr(),
+                            base: mlp_base1.as_ptr(),
+                            residual_f32: self.d_draft_residual.as_ptr(),
+                            norm_weight: next_norm_w.as_ptr(),
+                            row_scales: self.d_draft_row_scales.as_ptr(),
+                            out_norm: self.d_draft_hidden.as_mut_ptr(),
+                            out_res_f32: self.d_draft_residual.as_mut_ptr(),
+                            num_tokens,
+                            hidden_size: h,
+                            block_size: k1 as i32,
+                            d_stride0: delta_row_stride,
+                            d_stride1: sh.conv_num_groups,
+                            residual_scale: DFLASH_SM70_WIDE_OUTPUT_SCALE,
+                            eps: sh.host.rms_eps,
+                        },
+                        DeviceMutPtr::from_buf(&self.d_draft_conv_out),
+                        stream,
+                    )?
+                } else {
+                    false
+                };
+                if !fused_tp2_ok {
                 ops_spec::spec_scale_rows_fp16(
                     DeviceMutPtr::from_buf(&self.d_draft_hidden),
                     DevicePtr::from_buf(&self.d_draft_row_scales),
@@ -526,6 +604,7 @@ impl SharedDFlash2Engine {
                     },
                     stream,
                 )?;
+                }
             }
         }
 
@@ -613,6 +692,36 @@ impl SharedDFlash2Engine {
         ws_bytes: usize,
         stream: OnecatStream,
     ) -> Result<()> {
+        if let Some(ref nw) = l.nvfp4_qkv
+            && num_tokens <= 64
+        {
+            let ws = [&nw.weight];
+            let outs = [
+                (DeviceMutPtr::from_buf(&self.d_draft_q), l.m8_qkv_ns[0]),
+                (DeviceMutPtr::from_buf(&self.d_draft_k), l.m8_qkv_ns[1]),
+                (DeviceMutPtr::from_buf(&self.d_draft_v), l.m8_qkv_ns[2]),
+            ];
+            let (ran, _) = try_forward_dense_linear_ex(
+                sess,
+                &DenseLinearExCall {
+                    a_fp16: DevicePtr::from_buf(&self.d_draft_conv_out),
+                    a_k16: DevicePtr::null(),
+                    weights: &ws,
+                    outputs: &outs,
+                    out_k16: DeviceMutPtr::null(),
+                    ba_tail: None,
+                    dp: None,
+                    num_tokens,
+                    fuse_silu_mul: false,
+                    ws_ptr,
+                    ws_bytes,
+                },
+                stream,
+            )?;
+            if ran {
+                return Ok(());
+            }
+        }
         if let Some(ref pw) = l.m8_qkv
             && (num_tokens <= 40 || (num_tokens <= 128 && pw.n >= 4096))
         {
