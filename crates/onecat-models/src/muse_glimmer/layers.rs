@@ -225,7 +225,7 @@ pub(super) fn forward_backbone(
             stream,
         )?;
         let want_mlp_k16 = in_k16_range && supports_k16_activation(&l.mlp_gate_up_proj);
-        let mlp_in_k16_valid = ar_sandwich_norm(
+        let (mlp_in_k16_valid, _) = ar_sandwich_norm(
             comm,
             sh.tp_size,
             sc,
@@ -238,6 +238,8 @@ pub(super) fn forward_backbone(
             h,
             did_attn_dp,
             want_mlp_k16,
+            None,
+            0.0,
             stream,
         )?;
 
@@ -282,7 +284,8 @@ pub(super) fn forward_backbone(
             (sh.final_norm, false, false)
         };
         let cvec_dir = cvec.and_then(|cv| cv.dir_for_layer(i));
-        hidden_k16_valid = ar_sandwich_norm(
+        let cvec_scale = cvec.map_or(0.0, GpuControlVector::scale);
+        let (next_k16_ok, cvec_fused) = ar_sandwich_norm(
             comm,
             sh.tp_size,
             sc,
@@ -294,12 +297,16 @@ pub(super) fn forward_backbone(
             num_tokens,
             h,
             did_mlp_dp,
-            want_next_k16 && cvec_dir.is_none(),
+            want_next_k16,
+            cvec_dir,
+            cvec_scale,
             stream,
         )?;
-        // Optional control vector projection removal (`--cvec-mode project`) on the replicated
-        // post-layer residual stream, fused with recomputing next-layer / final RMSNorm.
-        if let (Some(cv), Some(dir_ptr)) = (cvec, cvec_dir) {
+        hidden_k16_valid = next_k16_ok;
+        // Fallback when 1-stage fused sandwich+cvec did not run (prefill M > 64 or TP=1).
+        if !cvec_fused
+            && let (Some(cv), Some(dir_ptr)) = (cvec, cvec_dir)
+        {
             ops_norm::cvec_project_rms_norm_fp16(
                 DeviceMutPtr::from_buf(&sc.d_residual),
                 dir_ptr,
@@ -564,36 +571,45 @@ fn ar_sandwich_norm(
     hidden_size: i32,
     did_direct_push: bool,
     want_k16: bool,
+    cvec_dir: Option<DevicePtr>,
+    cvec_scale: f32,
     stream: OnecatStream,
-) -> Result<bool> {
+) -> Result<(bool, bool)> {
     if tp_size > 1 {
         let comm_ref = require_comm(comm, "MuseGlimmer ar_sandwich_norm")?;
         if (did_direct_push || num_tokens <= 64)
             && (num_tokens as i64) * (hidden_size as i64) <= 1_310_720
         {
-            match ops_comm::push_1stage_sandwich_norm_fp16(
-                comm_ref,
-                &OnecatCommSandwichNormDesc {
-                    hidden_inout: sc.d_hidden.as_mut_ptr(),
-                    residual_inout: sc.d_residual.as_mut_ptr(),
-                    post_norm_weight: post_ln_w.as_ptr(),
-                    next_norm_weight: next_ln_w.as_ptr(),
-                    k16_output: if want_k16 {
-                        sc.d_hidden_k16.as_mut_ptr()
-                    } else {
-                        ptr::null_mut()
-                    },
-                    num_tokens,
-                    hidden_size,
-                    post_eps,
-                    next_eps,
-                    post_gemma_style: true,
-                    next_gemma_style: next_gemma,
-                    recv_only: did_direct_push,
+            let desc = OnecatCommSandwichNormDesc {
+                hidden_inout: sc.d_hidden.as_mut_ptr(),
+                residual_inout: sc.d_residual.as_mut_ptr(),
+                post_norm_weight: post_ln_w.as_ptr(),
+                next_norm_weight: next_ln_w.as_ptr(),
+                k16_output: if want_k16 {
+                    sc.d_hidden_k16.as_mut_ptr()
+                } else {
+                    ptr::null_mut()
                 },
-                stream,
-            ) {
-                Ok(()) => return Ok(want_k16),
+                num_tokens,
+                hidden_size,
+                post_eps,
+                next_eps,
+                post_gemma_style: true,
+                next_gemma_style: next_gemma,
+                recv_only: did_direct_push,
+            };
+            let res = match cvec_dir {
+                Some(dir) => ops_comm::push_1stage_sandwich_norm_cvec_fp16(
+                    comm_ref,
+                    &desc,
+                    dir,
+                    cvec_scale,
+                    stream,
+                ),
+                None => ops_comm::push_1stage_sandwich_norm_fp16(comm_ref, &desc, stream),
+            };
+            match res {
+                Ok(()) => return Ok((want_k16, cvec_dir.is_some())),
                 Err(err) if did_direct_push => return Err(err),
                 Err(_) => {}
             }
@@ -630,7 +646,7 @@ fn ar_sandwich_norm(
         },
         stream,
     )?;
-    Ok(false)
+    Ok((false, false))
 }
 
 #[allow(clippy::too_many_arguments)]

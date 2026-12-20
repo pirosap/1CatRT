@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-// 1Cat-vLLM 2.3.1 — L1 DirectPush 1-Stage Sentinel-Push AR + Fused Sandwich-RMSNorm (SM70).
+// 1Cat-vLLM 2.3.1 — L1 DirectPush 1-Stage Sentinel-Push AR + Fused Sandwich-RMSNorm (+ Optional cvec) (SM70).
 //
 // Fuses:
-//   1. 1-stage zero-barrier sentinel-push AllReduce (or DirectPush receive-only)
+//   1. 1-stage zero-barrier sentinel-push AllReduce (or DirectPush receive-only) over NVLink or verified PCIe P2P
 //   2. Post-sublayer RMSNorm (`post_norm_weight`, `post_eps`, optional `1+w` centered offset)
 //   3. Residual add in FP32 (`residual_inout = fp16(residual_inout + post_normed)`)
-//   4. Next pre-sublayer RMSNorm (`next_norm_weight`, `next_eps`, optional `1+w` centered offset)
-//   5. Optional K16-packed activation twin output (`k16_output`) for M = 9..40 QPN2/QPN8 GEMMs
+//   4. Optional orthogonal control-vector projection (`h -= scale * (h . dir) * dir`) in-register
+//   5. Next pre-sublayer RMSNorm (`next_norm_weight`, `next_eps`, optional `1+w` centered offset)
+//   6. Optional K16-packed activation twin output (`k16_output`) for M = 9..40 QPN2/QPN8 GEMMs
 //
 // For all H <= 8192 (vec_h <= 1024), executes in a single uint4/thread pass with zero
-// intermediate HBM traffic for the post-normed tensor and only 2 block barriers (dual
-// warp_sums buffers avoid cross-barrier SMEM hazards).
+// intermediate HBM traffic for the post-normed tensor and zero extra residual HBM sweeps for cvec.
 // SILICON HYGIENE: Zero local-memory spill (lmem == 0), <= 64 regs, 100% AOT sm_70.
 
 #include "comm/nvlink_comm_common.cuh"
@@ -28,12 +28,40 @@ inline int32_t choose_sandwich_norm_threads(int32_t hidden_size) {
   return 512;
 }
 
-template <int WORLD_SIZE, bool RECV_ONLY, bool WRITE_K16>
+__device__ __forceinline__ float sandwich_dot_u4_f4(uint4 rv, float4 d0, float4 d1) {
+  const float2 h0 = __half22float2(*reinterpret_cast<const __half2*>(&rv.x));
+  const float2 h1 = __half22float2(*reinterpret_cast<const __half2*>(&rv.y));
+  const float2 h2 = __half22float2(*reinterpret_cast<const __half2*>(&rv.z));
+  const float2 h3 = __half22float2(*reinterpret_cast<const __half2*>(&rv.w));
+  float s = fmaf(h0.x, d0.x, h0.y * d0.y);
+  s = fmaf(h1.x, d0.z, s);
+  s = fmaf(h1.y, d0.w, s);
+  s = fmaf(h2.x, d1.x, s);
+  s = fmaf(h2.y, d1.y, s);
+  s = fmaf(h3.x, d1.z, s);
+  s = fmaf(h3.y, d1.w, s);
+  return s;
+}
+
+__device__ __forceinline__ uint4 sandwich_project_u4_f32_to_fp16(
+    uint4 rv, float4 d0, float4 d1, float neg_alpha) {
+  auto proj_pair = [neg_alpha](uint32_t hb, float v0, float v1) -> uint32_t {
+    const float2 hf = __half22float2(*reinterpret_cast<const __half2*>(&hb));
+    const __half2 o =
+        __floats2half2_rn(fmaf(neg_alpha, v0, hf.x), fmaf(neg_alpha, v1, hf.y));
+    return *reinterpret_cast<const uint32_t*>(&o);
+  };
+  return make_uint4(proj_pair(rv.x, d0.x, d0.y), proj_pair(rv.y, d0.z, d0.w),
+                    proj_pair(rv.z, d1.x, d1.y), proj_pair(rv.w, d1.z, d1.w));
+}
+
+template <int WORLD_SIZE, bool RECV_ONLY, bool WRITE_K16, bool HAS_CVEC>
 __global__ __launch_bounds__(1024, 1) void p2p_allreduce_push_sandwich_norm_fp16_kernel(
     const P2PDevTable* __restrict__ tbl, __half* __restrict__ hidden_inout,
     __half* __restrict__ residual_inout,
     const __half* __restrict__ post_norm_weight,
     const __half* __restrict__ next_norm_weight, __half* __restrict__ k16_output,
+    const float* __restrict__ cvec_dir, float cvec_scale,
     float post_eps, float next_eps, float post_bias, float next_bias,
     int32_t num_tokens, int32_t hidden_size, int self) {
   static_assert(WORLD_SIZE == 2 || WORLD_SIZE == 4,
@@ -41,6 +69,7 @@ __global__ __launch_bounds__(1024, 1) void p2p_allreduce_push_sandwich_norm_fp16
   constexpr size_t kChanStrideU4 = kPushMaxElems >> 3;
   __shared__ float warp_sums1[32];
   __shared__ float warp_sums2[32];
+  __shared__ float warp_sums3[32];
 
   const uint32_t gen = ld_global_cv_u32(tbl->push_gen) + 1u;
   const uint32_t slot = gen & 1u;
@@ -51,6 +80,7 @@ __global__ __launch_bounds__(1024, 1) void p2p_allreduce_push_sandwich_norm_fp16
   const float inv_h = 1.0f / static_cast<float>(hidden_size);
   const uint4* post_w_v = reinterpret_cast<const uint4*>(post_norm_weight);
   const uint4* next_w_v = reinterpret_cast<const uint4*>(next_norm_weight);
+  const float4* cvec_v = HAS_CVEC ? reinterpret_cast<const float4*>(cvec_dir) : nullptr;
   uint4* k16_v = WRITE_K16 ? reinterpret_cast<uint4*>(k16_output) : nullptr;
 
   uint4* self_rx = static_cast<uint4*>(tbl->push_buf[slot][self]);
@@ -112,12 +142,33 @@ __global__ __launch_bounds__(1024, 1) void p2p_allreduce_push_sandwich_norm_fp16
       const float inv_rms1 = rsqrtf(tot1 * inv_h + post_eps);
 
       float sum_sq2 = 0.0f;
-      if (tid < vec_h) {
-        const uint4 post_u4 = norm_scale_u4(x_u4, vw, inv_rms1, post_bias);
-        vw = __ldg(next_w_v + tid);
-        x_u4 = ll_ar_sum2<true>(vr, post_u4);
-        res_v[tid] = x_u4;
-        sum_sq2 = sum_sq_u4(x_u4);
+      if constexpr (HAS_CVEC) {
+        float4 d0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float4 d1 = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        float dot_val = 0.0f;
+        if (tid < vec_h) {
+          const uint4 post_u4 = norm_scale_u4(x_u4, vw, inv_rms1, post_bias);
+          vw = __ldg(next_w_v + tid);
+          x_u4 = ll_ar_sum2<true>(vr, post_u4);
+          d0 = __ldg(cvec_v + (tid << 1));
+          d1 = __ldg(cvec_v + (tid << 1) + 1);
+          dot_val = sandwich_dot_u4_f4(x_u4, d0, d1);
+        }
+        const float tot_dot = fast_block_reduce_sum(dot_val, warp_sums3);
+        const float neg_alpha = -(cvec_scale * tot_dot);
+        if (tid < vec_h) {
+          x_u4 = sandwich_project_u4_f32_to_fp16(x_u4, d0, d1, neg_alpha);
+          res_v[tid] = x_u4;
+          sum_sq2 = sum_sq_u4(x_u4);
+        }
+      } else {
+        if (tid < vec_h) {
+          const uint4 post_u4 = norm_scale_u4(x_u4, vw, inv_rms1, post_bias);
+          vw = __ldg(next_w_v + tid);
+          x_u4 = ll_ar_sum2<true>(vr, post_u4);
+          res_v[tid] = x_u4;
+          sum_sq2 = sum_sq_u4(x_u4);
+        }
       }
 
       const float tot2 = fast_block_reduce_sum(sum_sq2, warp_sums2);
@@ -160,12 +211,34 @@ __global__ __launch_bounds__(1024, 1) void p2p_allreduce_push_sandwich_norm_fp16
       const float inv_rms1 = rsqrtf(tot1 * inv_h + post_eps);
 
       float sum_sq2 = 0.0f;
-      for (int i = tid; i < vec_h; i += static_cast<int>(blockDim.x)) {
-        const uint4 post_u4 =
-            norm_scale_u4(hidden_v[i], __ldg(post_w_v + i), inv_rms1, post_bias);
-        const uint4 r_new = ll_ar_sum2<true>(res_v[i], post_u4);
-        res_v[i] = r_new;
-        sum_sq2 += sum_sq_u4(r_new);
+      if constexpr (HAS_CVEC) {
+        float dot_val = 0.0f;
+        for (int i = tid; i < vec_h; i += static_cast<int>(blockDim.x)) {
+          const uint4 post_u4 =
+              norm_scale_u4(hidden_v[i], __ldg(post_w_v + i), inv_rms1, post_bias);
+          const uint4 r_new = ll_ar_sum2<true>(res_v[i], post_u4);
+          res_v[i] = r_new;
+          const float4 d0 = __ldg(cvec_v + (i << 1));
+          const float4 d1 = __ldg(cvec_v + (i << 1) + 1);
+          dot_val += sandwich_dot_u4_f4(r_new, d0, d1);
+        }
+        const float tot_dot = fast_block_reduce_sum(dot_val, warp_sums3);
+        const float neg_alpha = -(cvec_scale * tot_dot);
+        for (int i = tid; i < vec_h; i += static_cast<int>(blockDim.x)) {
+          const float4 d0 = __ldg(cvec_v + (i << 1));
+          const float4 d1 = __ldg(cvec_v + (i << 1) + 1);
+          const uint4 r_proj = sandwich_project_u4_f32_to_fp16(res_v[i], d0, d1, neg_alpha);
+          res_v[i] = r_proj;
+          sum_sq2 += sum_sq_u4(r_proj);
+        }
+      } else {
+        for (int i = tid; i < vec_h; i += static_cast<int>(blockDim.x)) {
+          const uint4 post_u4 =
+              norm_scale_u4(hidden_v[i], __ldg(post_w_v + i), inv_rms1, post_bias);
+          const uint4 r_new = ll_ar_sum2<true>(res_v[i], post_u4);
+          res_v[i] = r_new;
+          sum_sq2 += sum_sq_u4(r_new);
+        }
       }
 
       const float tot2 = fast_block_reduce_sum(sum_sq2, warp_sums2);
@@ -190,28 +263,9 @@ __global__ __launch_bounds__(1024, 1) void p2p_allreduce_push_sandwich_norm_fp16
   }
 }
 
-}  // namespace
-
-void preload_comm_sandwich_norm_module(int world_size) {
-  cudaFuncAttributes attr{};
-  if (world_size == 2) {
-    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, false, false>);
-    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, false, true>);
-    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, true, false>);
-    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, true, true>);
-  } else if (world_size == 4) {
-    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, false, false>);
-    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, false, true>);
-    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, true, false>);
-    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, true, true>);
-  }
-}
-
-}  // namespace onecat::comm
-
-extern "C" OnecatStatus onecat_comm_1stage_push_sandwich_norm_fp16(
+OnecatStatus launch_sandwich_norm_impl(
     OnecatComm comm, const OnecatCommSandwichNormDesc* desc,
-    OnecatStream stream) {
+    const float* cvec_dir, float cvec_scale, OnecatStream stream) {
   if (!comm || !desc || !desc->hidden_inout || !desc->residual_inout ||
       !desc->post_norm_weight || !desc->next_norm_weight ||
       desc->num_tokens < 0 || desc->hidden_size <= 0) {
@@ -223,21 +277,22 @@ extern "C" OnecatStatus onecat_comm_1stage_push_sandwich_norm_fp16(
     return ONECAT_OK;
   }
   if (comm->backend != onecat::comm::CommBackend::LOCAL_P2P ||
-      !comm->p2p_group || !comm->has_nvlink_p2p) {
+      !comm->p2p_group || !(comm->has_nvlink_p2p || comm->p2p_group->all_p2p)) {
     onecat::detail::set_last_error(
-        "onecat_comm_1stage_push_sandwich_norm_fp16: requires full-mesh NVLink "
-        "P2P");
+        "onecat_comm_1stage_push_sandwich_norm_fp16: requires verified full-mesh P2P");
     return ONECAT_ERR_UNSUPPORTED;
   }
   auto& g = *comm->p2p_group;
   const int W = g.world_size;
   const size_t total_elems =
       static_cast<size_t>(desc->num_tokens) * static_cast<size_t>(desc->hidden_size);
+  const bool has_cvec = (cvec_dir != nullptr);
   const uintptr_t ptr_bits = reinterpret_cast<uintptr_t>(desc->hidden_inout) |
                              reinterpret_cast<uintptr_t>(desc->residual_inout) |
                              reinterpret_cast<uintptr_t>(desc->post_norm_weight) |
                              reinterpret_cast<uintptr_t>(desc->next_norm_weight) |
-                             reinterpret_cast<uintptr_t>(desc->k16_output);
+                             reinterpret_cast<uintptr_t>(desc->k16_output) |
+                             reinterpret_cast<uintptr_t>(cvec_dir);
   if ((W != 2 && W != 4) ||
       ((!desc->recv_only && desc->num_tokens > 64) || desc->num_tokens > 512) ||
       total_elems > onecat::comm::kPushMaxElems || (desc->hidden_size & 15) != 0 ||
@@ -258,35 +313,81 @@ extern "C" OnecatStatus onecat_comm_1stage_push_sandwich_norm_fp16(
   const float next_bias = desc->next_gemma_style ? 1.0f : 0.0f;
   const bool wk = (desc->k16_output != nullptr);
 
-#define LAUNCH_SANDWICH(WS, RO, WK)                                            \
-  onecat::comm::p2p_allreduce_push_sandwich_norm_fp16_kernel<WS, RO, WK>       \
+#define LAUNCH_SANDWICH(WS, RO, WK, CV)                                        \
+  onecat::comm::p2p_allreduce_push_sandwich_norm_fp16_kernel<WS, RO, WK, CV>   \
       <<<grid, threads, 0, cu_stream>>>(                                       \
           tbl, static_cast<__half*>(desc->hidden_inout),                       \
           static_cast<__half*>(desc->residual_inout),                          \
           static_cast<const __half*>(desc->post_norm_weight),                  \
           static_cast<const __half*>(desc->next_norm_weight),                  \
-          static_cast<__half*>(desc->k16_output), desc->post_eps,              \
-          desc->next_eps, post_bias, next_bias, desc->num_tokens,              \
-          desc->hidden_size, comm->rank)
+          static_cast<__half*>(desc->k16_output), cvec_dir, cvec_scale,        \
+          desc->post_eps, desc->next_eps, post_bias, next_bias,                \
+          desc->num_tokens, desc->hidden_size, comm->rank)
+
+#define DISPATCH_CV(WS, RO, WK)                                                \
+  do {                                                                         \
+    if (has_cvec) LAUNCH_SANDWICH(WS, RO, WK, true);                           \
+    else LAUNCH_SANDWICH(WS, RO, WK, false);                                   \
+  } while (0)
 
   if (W == 4) {
     if (desc->recv_only) {
-      if (wk) LAUNCH_SANDWICH(4, true, true);
-      else LAUNCH_SANDWICH(4, true, false);
+      if (wk) DISPATCH_CV(4, true, true);
+      else DISPATCH_CV(4, true, false);
     } else {
-      if (wk) LAUNCH_SANDWICH(4, false, true);
-      else LAUNCH_SANDWICH(4, false, false);
+      if (wk) DISPATCH_CV(4, false, true);
+      else DISPATCH_CV(4, false, false);
     }
   } else {
     if (desc->recv_only) {
-      if (wk) LAUNCH_SANDWICH(2, true, true);
-      else LAUNCH_SANDWICH(2, true, false);
+      if (wk) DISPATCH_CV(2, true, true);
+      else DISPATCH_CV(2, true, false);
     } else {
-      if (wk) LAUNCH_SANDWICH(2, false, true);
-      else LAUNCH_SANDWICH(2, false, false);
+      if (wk) DISPATCH_CV(2, false, true);
+      else DISPATCH_CV(2, false, false);
     }
   }
+#undef DISPATCH_CV
 #undef LAUNCH_SANDWICH
   ONECAT_CUDA_CHECK(cudaGetLastError());
   return ONECAT_OK;
+}
+
+}  // namespace
+
+void preload_comm_sandwich_norm_module(int world_size) {
+  cudaFuncAttributes attr{};
+  if (world_size == 2) {
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, false, false, false>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, false, true, false>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, true, false, false>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, true, true, false>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, false, false, true>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, false, true, true>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, true, false, true>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<2, true, true, true>);
+  } else if (world_size == 4) {
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, false, false, false>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, false, true, false>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, true, false, false>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, true, true, false>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, false, false, true>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, false, true, true>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, true, false, true>);
+    (void)cudaFuncGetAttributes(&attr, p2p_allreduce_push_sandwich_norm_fp16_kernel<4, true, true, true>);
+  }
+}
+
+}  // namespace onecat::comm
+
+extern "C" OnecatStatus onecat_comm_1stage_push_sandwich_norm_fp16(
+    OnecatComm comm, const OnecatCommSandwichNormDesc* desc,
+    OnecatStream stream) {
+  return onecat::comm::launch_sandwich_norm_impl(comm, desc, nullptr, 0.0f, stream);
+}
+
+extern "C" OnecatStatus onecat_comm_1stage_push_sandwich_norm_cvec_fp16(
+    OnecatComm comm, const OnecatCommSandwichNormDesc* desc,
+    const float* cvec_dir, float cvec_scale, OnecatStream stream) {
+  return onecat::comm::launch_sandwich_norm_impl(comm, desc, cvec_dir, cvec_scale, stream);
 }

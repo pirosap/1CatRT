@@ -373,6 +373,26 @@ pub fn push_1stage_sandwich_norm_fp16(
 }
 
 #[inline]
+pub fn push_1stage_sandwich_norm_cvec_fp16(
+    comm: &Comm,
+    desc: &OnecatCommSandwichNormDesc,
+    cvec_dir: DevicePtr,
+    cvec_scale: f32,
+    stream: OnecatStream,
+) -> Result<()> {
+    check(unsafe {
+        ffi::onecat_comm_1stage_push_sandwich_norm_cvec_fp16(
+            comm.raw(),
+            desc,
+            cvec_dir.as_typed_ptr::<f32>(),
+            cvec_scale,
+            stream,
+        )
+    })?;
+    Ok(())
+}
+
+#[inline]
 pub fn push_1stage_wide_res_rmsnorm_fp16(
     comm: &Comm,
     desc: &OnecatCommWideResDesc,

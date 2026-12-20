@@ -438,8 +438,10 @@ impl MuseGlimmerRank {
         }
 
         ops_mem::stream_sync(stream)?;
-        let use_direct_push =
-            plan.accel.comm.policy == CommAccelPolicy::DirectPushArRmsNorm && tp > 1;
+        let use_direct_push = matches!(
+            plan.accel.comm.policy,
+            CommAccelPolicy::DirectPushArRmsNorm | CommAccelPolicy::PcieLl
+        ) && tp > 1;
         let softmax_scale = meta.qk_scale_factor / (head_dim as f32).sqrt();
         if rank == 0 {
             info!(

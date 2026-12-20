@@ -904,7 +904,7 @@ OnecatStatus onecat_comm_get_direct_push_mailbox(
   *out_max_elems = 0;
 
   if (comm->backend != onecat::comm::CommBackend::LOCAL_P2P ||
-      !comm->p2p_group || !comm->has_nvlink_p2p ||
+      !comm->p2p_group || !(comm->has_nvlink_p2p || comm->p2p_group->all_p2p) ||
       (comm->world_size != 2 && comm->world_size != 4)) {
     return ONECAT_ERR_UNSUPPORTED;
   }
@@ -951,9 +951,9 @@ OnecatStatus onecat_comm_1stage_push_rms_norm_fp16(
     return ONECAT_OK;
   }
   if (comm->backend != onecat::comm::CommBackend::LOCAL_P2P ||
-      !comm->p2p_group || !comm->has_nvlink_p2p) {
+      !comm->p2p_group || !(comm->has_nvlink_p2p || comm->p2p_group->all_p2p)) {
     onecat::detail::set_last_error(
-        "onecat_comm_1stage_push_rms_norm_fp16: requires full-mesh NVLink P2P");
+        "onecat_comm_1stage_push_rms_norm_fp16: requires verified full-mesh P2P");
     return ONECAT_ERR_UNSUPPORTED;
   }
   auto& g = *comm->p2p_group;
@@ -1046,7 +1046,7 @@ OnecatStatus onecat_comm_1stage_push_rms_norm_fp16_overwrite_res(
     return ONECAT_OK;
   }
   if (comm->backend != onecat::comm::CommBackend::LOCAL_P2P ||
-      !comm->p2p_group || !comm->has_nvlink_p2p) {
+      !comm->p2p_group || !(comm->has_nvlink_p2p || comm->p2p_group->all_p2p)) {
     return ONECAT_ERR_UNSUPPORTED;
   }
   auto& g = *comm->p2p_group;

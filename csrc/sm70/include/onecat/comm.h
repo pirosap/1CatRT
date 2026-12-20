@@ -129,6 +129,10 @@ typedef struct OnecatCommSandwichNormDesc {
 OnecatStatus onecat_comm_1stage_push_sandwich_norm_fp16(
     OnecatComm comm, const OnecatCommSandwichNormDesc* desc, OnecatStream stream);
 
+OnecatStatus onecat_comm_1stage_push_sandwich_norm_cvec_fp16(
+    OnecatComm comm, const OnecatCommSandwichNormDesc* desc,
+    const float* cvec_dir, float cvec_scale, OnecatStream stream);
+
 // 1-stage zero-barrier sentinel-push AllReduce + multi-stream wide residual
 // write + optional dual-read RMSNorm (FP16).
 typedef struct OnecatCommWideResDesc {

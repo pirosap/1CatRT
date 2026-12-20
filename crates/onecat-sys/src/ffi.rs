@@ -6423,6 +6423,13 @@ unsafe extern "C" {
         desc: *const OnecatCommSandwichNormDesc,
         stream: OnecatStream,
     ) -> OnecatStatus;
+    pub fn onecat_comm_1stage_push_sandwich_norm_cvec_fp16(
+        comm: OnecatComm,
+        desc: *const OnecatCommSandwichNormDesc,
+        cvec_dir: *const f32,
+        cvec_scale: f32,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
     pub fn onecat_comm_1stage_push_wide_res_rmsnorm_fp16(
         comm: OnecatComm,
         desc: *const OnecatCommWideResDesc,
