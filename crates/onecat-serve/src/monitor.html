@@ -17,55 +17,87 @@
 :root {
   --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
-  --bg: #faf6f3;
+  --bg: #f2f6fc;
   --surface: #ffffff;
-  --surface-2: #f5eee9;
-  --border: #e9dcd3;
-  --border-soft: #f2e9e3;
-  --ink: #2b1d17;
-  --ink-soft: #4a372f;
-  --ink-muted: #7a665c;
-  --accent: #b4585c;
-  --accent-tint: #fbefee;
-  --accent-text: #974146;
-  --ok: #2e7d32;
-  --ok-tint: #eaf6ec;
-  --info: #0f88e6;
-  --info-tint: #e8f4ff;
-  --info-text: #0662ad;
-  --warn: #d48a06;
-  --warn-tint: #fff6e0;
-  --warn-text: #8a5a00;
-  --danger: #d9263c;
-  --danger-tint: #fdecee;
-  --danger-text: #ad182b;
-  --shadow: 0 1px 2px rgba(43, 29, 23, 0.05), 0 6px 16px rgba(43, 29, 23, 0.03);
+  --surface-2: #e6effb;
+  --border: #cdddf4;
+  --border-soft: #e0ebf8;
+  --ink: #0f1f3d;
+  --ink-soft: #243b63;
+  --ink-muted: #506a94;
+  --accent: #1d4ed8;
+  --accent-ink: #ffffff;
+  --accent-tint: #e6effe;
+  --accent-text: #1e40af;
+  --ok: #0284c7;
+  --ok-tint: #e0f2fe;
+  --info: #1e3a8a;
+  --info-tint: #e1e9fc;
+  --info-text: #172e6e;
+  --warn: #0e7490;
+  --warn-tint: #dff4fa;
+  --warn-text: #155e75;
+  --danger: #172554;
+  --danger-tint: #dce5f8;
+  --danger-text: #0f1c47;
+  --g-accent-1: #1e3a8a;
+  --g-accent-2: #2563eb;
+  --g-accent-3: #38bdf8;
+  --g-info-1: #172554;
+  --g-info-2: #1e40af;
+  --g-info-3: #3b82f6;
+  --g-ok-1: #0369a1;
+  --g-ok-2: #0284c7;
+  --g-ok-3: #38bdf8;
+  --g-warn-1: #155e75;
+  --g-warn-2: #0891b2;
+  --g-warn-3: #22d3ee;
+  --g-danger-1: #0f1c47;
+  --g-danger-2: #1e3a8a;
+  --g-danger-3: #1d4ed8;
+  --shadow: 0 1px 2px rgba(15, 39, 89, 0.06), 0 6px 16px rgba(15, 39, 89, 0.04);
   color-scheme: light;
 }
 [data-theme="dark"] {
-  --bg: #141012;
-  --surface: #1c1719;
-  --surface-2: #251f21;
-  --border: #382e30;
-  --border-soft: #2b2325;
-  --ink: #f4ece7;
-  --ink-soft: #d9c8bf;
-  --ink-muted: #a6938a;
-  --accent: #e39e8d;
-  --accent-tint: rgba(227, 158, 141, 0.14);
-  --accent-text: #f0b5a6;
-  --ok: #5cc96e;
-  --ok-tint: rgba(92, 201, 110, 0.14);
-  --info: #42adff;
-  --info-tint: rgba(66, 173, 255, 0.14);
-  --info-text: #84c9ff;
-  --warn: #f4b63d;
-  --warn-tint: rgba(244, 182, 61, 0.14);
-  --warn-text: #f9cc6f;
-  --danger: #ff5b6f;
-  --danger-tint: rgba(255, 91, 111, 0.14);
-  --danger-text: #ff8e9c;
-  --shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --bg: #080f1d;
+  --surface: #0f192d;
+  --surface-2: #172540;
+  --border: #253a60;
+  --border-soft: #1b2c4c;
+  --ink: #edf4ff;
+  --ink-soft: #c7d9f6;
+  --ink-muted: #84a0ca;
+  --accent: #60a5fa;
+  --accent-ink: #07152b;
+  --accent-tint: rgba(96, 165, 250, 0.16);
+  --accent-text: #93c5fd;
+  --ok: #38bdf8;
+  --ok-tint: rgba(56, 189, 248, 0.16);
+  --info: #3b82f6;
+  --info-tint: rgba(59, 130, 246, 0.18);
+  --info-text: #93c5fd;
+  --warn: #22d3ee;
+  --warn-tint: rgba(34, 211, 238, 0.16);
+  --warn-text: #67e8f9;
+  --danger: #93c5fd;
+  --danger-tint: rgba(59, 130, 246, 0.24);
+  --danger-text: #dbeafe;
+  --g-accent-1: #2563eb;
+  --g-accent-2: #60a5fa;
+  --g-accent-3: #38bdf8;
+  --g-info-1: #1d4ed8;
+  --g-info-2: #3b82f6;
+  --g-info-3: #93c5fd;
+  --g-ok-1: #0284c7;
+  --g-ok-2: #38bdf8;
+  --g-ok-3: #7dd3fc;
+  --g-warn-1: #0891b2;
+  --g-warn-2: #22d3ee;
+  --g-warn-3: #67e8f9;
+  --g-danger-1: #1d4ed8;
+  --g-danger-2: #60a5fa;
+  --g-danger-3: #dbeafe;
+  --shadow: 0 1px 3px rgba(3, 8, 20, 0.58);
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -141,7 +173,7 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); fo
   height: 34px; padding: 0 13px; border-radius: 8px; border: 1px solid var(--border);
   background: var(--surface); color: var(--ink); font: 600 13px var(--font-sans); cursor: pointer;
 }
-.btn-primary { background: var(--accent); color: #ffffff; border-color: transparent; }
+.btn-primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; }
 .btn:hover { filter: brightness(0.96); }
 
 .badges { display: inline-flex; gap: 6px; flex-wrap: wrap; }
@@ -183,22 +215,22 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); fo
 }
 .spark-wrap { margin-top: auto; padding-top: 8px; height: 38px; }
 .spark { width: 100%; height: 30px; display: block; overflow: visible; }
-.spark-area { fill: var(--accent); opacity: 0.14; }
-.spark-line { fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-.tile[data-tone="info"] .spark-area { fill: var(--info); }
-.tile[data-tone="info"] .spark-line { stroke: var(--info); }
-.tile[data-tone="warn"] .spark-area { fill: var(--warn); }
-.tile[data-tone="warn"] .spark-line { stroke: var(--warn); }
-.tile[data-tone="ok"] .spark-area { fill: var(--ok); }
-.tile[data-tone="ok"] .spark-line { stroke: var(--ok); }
+.spark-area { fill: url(#grad-area-accent); opacity: 1; }
+.spark-line { fill: none; stroke: url(#grad-line-accent); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.tile[data-tone="info"] .spark-area { fill: url(#grad-area-info); }
+.tile[data-tone="info"] .spark-line { stroke: url(#grad-line-info); }
+.tile[data-tone="warn"] .spark-area { fill: url(#grad-area-warn); }
+.tile[data-tone="warn"] .spark-line { stroke: url(#grad-line-warn); }
+.tile[data-tone="ok"] .spark-area { fill: url(#grad-area-ok); }
+.tile[data-tone="ok"] .spark-line { stroke: url(#grad-line-ok); }
 
 .lower-grid { display: grid; grid-template-columns: minmax(290px, 360px) minmax(0, 1fr); gap: 14px; }
 .gauge-box { position: relative; width: 170px; height: 146px; margin: 10px auto 6px; }
 .gauge-svg { width: 170px; height: 170px; display: block; }
 .gauge-track { fill: none; stroke: var(--surface-2); stroke-width: 11; stroke-linecap: round; }
-.gauge-fill { fill: none; stroke: var(--accent); stroke-width: 11; stroke-linecap: round; transition: stroke-dasharray 200ms ease; }
-.gauge-fill[data-tone="warn"] { stroke: var(--warn); }
-.gauge-fill[data-tone="danger"] { stroke: var(--danger); }
+.gauge-fill { fill: none; stroke: url(#grad-gauge-accent); stroke-width: 11; stroke-linecap: round; transition: stroke-dasharray 200ms ease; }
+.gauge-fill[data-tone="warn"] { stroke: url(#grad-gauge-warn); }
+.gauge-fill[data-tone="danger"] { stroke: url(#grad-gauge-danger); }
 .gauge-center {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   align-items: center; justify-content: center; padding-top: 8px; text-align: center;
@@ -209,11 +241,11 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); fo
 .bar-block { margin-top: 12px; }
 .bar-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; margin-bottom: 5px; }
 .bar-track { height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
-.bar-fill { height: 100%; width: 0%; border-radius: 999px; background: var(--accent); transition: width 200ms ease; }
-.bar-fill[data-tone="info"] { background: var(--info); }
-.bar-fill[data-tone="ok"] { background: var(--ok); }
-.bar-fill[data-tone="warn"] { background: var(--warn); }
-.bar-fill[data-tone="danger"] { background: var(--danger); }
+.bar-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, var(--g-accent-1), var(--g-accent-2), var(--g-accent-3)); transition: width 200ms ease; }
+.bar-fill[data-tone="info"] { background: linear-gradient(90deg, var(--g-info-1), var(--g-info-2), var(--g-info-3)); }
+.bar-fill[data-tone="ok"] { background: linear-gradient(90deg, var(--g-ok-1), var(--g-ok-2), var(--g-ok-3)); }
+.bar-fill[data-tone="warn"] { background: linear-gradient(90deg, var(--g-warn-1), var(--g-warn-2), var(--g-warn-3)); }
+.bar-fill[data-tone="danger"] { background: linear-gradient(90deg, var(--g-danger-1), var(--g-danger-2), var(--g-danger-3)); }
 
 .facts {
   margin: 12px 0 0; display: grid;
@@ -242,6 +274,59 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); fo
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true">
+  <defs>
+    <linearGradient id="grad-line-accent" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="160" y2="0">
+      <stop offset="0%" style="stop-color:var(--g-accent-1)"></stop>
+      <stop offset="55%" style="stop-color:var(--g-accent-2)"></stop>
+      <stop offset="100%" style="stop-color:var(--g-accent-3)"></stop>
+    </linearGradient>
+    <linearGradient id="grad-area-accent" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="30">
+      <stop offset="0%" style="stop-color:var(--g-accent-2);stop-opacity:0.28"></stop>
+      <stop offset="100%" style="stop-color:var(--g-accent-3);stop-opacity:0.02"></stop>
+    </linearGradient>
+    <linearGradient id="grad-line-info" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="160" y2="0">
+      <stop offset="0%" style="stop-color:var(--g-info-1)"></stop>
+      <stop offset="55%" style="stop-color:var(--g-info-2)"></stop>
+      <stop offset="100%" style="stop-color:var(--g-info-3)"></stop>
+    </linearGradient>
+    <linearGradient id="grad-area-info" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="30">
+      <stop offset="0%" style="stop-color:var(--g-info-2);stop-opacity:0.28"></stop>
+      <stop offset="100%" style="stop-color:var(--g-info-3);stop-opacity:0.02"></stop>
+    </linearGradient>
+    <linearGradient id="grad-line-ok" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="160" y2="0">
+      <stop offset="0%" style="stop-color:var(--g-ok-1)"></stop>
+      <stop offset="55%" style="stop-color:var(--g-ok-2)"></stop>
+      <stop offset="100%" style="stop-color:var(--g-ok-3)"></stop>
+    </linearGradient>
+    <linearGradient id="grad-area-ok" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="30">
+      <stop offset="0%" style="stop-color:var(--g-ok-2);stop-opacity:0.28"></stop>
+      <stop offset="100%" style="stop-color:var(--g-ok-3);stop-opacity:0.02"></stop>
+    </linearGradient>
+    <linearGradient id="grad-line-warn" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="160" y2="0">
+      <stop offset="0%" style="stop-color:var(--g-warn-1)"></stop>
+      <stop offset="55%" style="stop-color:var(--g-warn-2)"></stop>
+      <stop offset="100%" style="stop-color:var(--g-warn-3)"></stop>
+    </linearGradient>
+    <linearGradient id="grad-area-warn" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="30">
+      <stop offset="0%" style="stop-color:var(--g-warn-2);stop-opacity:0.28"></stop>
+      <stop offset="100%" style="stop-color:var(--g-warn-3);stop-opacity:0.02"></stop>
+    </linearGradient>
+    <linearGradient id="grad-gauge-accent" gradientUnits="userSpaceOnUse" x1="12" y1="12" x2="108" y2="108">
+      <stop offset="0%" style="stop-color:var(--g-accent-1)"></stop>
+      <stop offset="55%" style="stop-color:var(--g-accent-2)"></stop>
+      <stop offset="100%" style="stop-color:var(--g-accent-3)"></stop>
+    </linearGradient>
+    <linearGradient id="grad-gauge-warn" gradientUnits="userSpaceOnUse" x1="12" y1="12" x2="108" y2="108">
+      <stop offset="0%" style="stop-color:var(--g-warn-1)"></stop>
+      <stop offset="100%" style="stop-color:var(--g-warn-3)"></stop>
+    </linearGradient>
+    <linearGradient id="grad-gauge-danger" gradientUnits="userSpaceOnUse" x1="12" y1="12" x2="108" y2="108">
+      <stop offset="0%" style="stop-color:var(--g-danger-1)"></stop>
+      <stop offset="100%" style="stop-color:var(--g-danger-3)"></stop>
+    </linearGradient>
+  </defs>
+</svg>
 <header class="topbar">
   <span class="brand">
     <span class="brand-mark" aria-hidden="true">
