@@ -61,6 +61,17 @@ OnecatStatus onecat_sigmoid_mul_fp16(const void* x, const void* gate,
 OnecatStatus onecat_add_fp16(const void* a, const void* b, void* output,
                              int64_t numel, OnecatStream stream);
 
+// Control vector projection removal (`--cvec-mode project`) fused with optional
+// next-layer RMSNorm:
+//   h_new = half(h - (scale * dot(h, direction)) * direction)
+//   residual_inout = h_new
+//   if norm_output != NULL: norm_output = RMSNorm(h_new, norm_weight, eps, gemma_style)
+// `direction` is FP32 [hidden_size].
+OnecatStatus onecat_cvec_project_rms_norm_fp16(
+    void* residual_inout, const float* direction, const void* norm_weight,
+    void* norm_output, int32_t num_tokens, int32_t hidden_size, float scale,
+    float eps, bool gemma_style, OnecatStream stream);
+
 // Multi-Stream Gated Hyper-Connections (HC / mHC).
 typedef struct OnecatHcNormDesc {
   const void* x;

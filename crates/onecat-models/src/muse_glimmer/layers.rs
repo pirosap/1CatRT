@@ -29,7 +29,7 @@ use crate::blocks::dense_ops::{
     DenseLinearExCall, supports_k16_activation, try_forward_dense_linear_ex,
 };
 use crate::blocks::dflash2::DFlash2Shared;
-use crate::blocks::{LayerCancelPacer, StepCancelContext, require_comm};
+use crate::blocks::{GpuControlVector, LayerCancelPacer, StepCancelContext, require_comm};
 
 use super::types::{MuseGlimmerLayerWeights, MuseGlimmerScratch, MuseGlimmerShared, StepPtrs};
 use super::vision::MuseGlimmerVisionState;
@@ -43,6 +43,7 @@ pub(super) fn forward_backbone(
     df_shared: Option<&DFlash2Shared>,
     df_aux_taps: Option<&[DeviceBuffer]>,
     vision: Option<&mut MuseGlimmerVisionState>,
+    cvec: Option<&GpuControlVector>,
     num_seqs: i32,
     num_tokens: i32,
     max_q_len: i32,
@@ -269,6 +270,7 @@ pub(super) fn forward_backbone(
         } else {
             (sh.final_norm, false, false)
         };
+        let cvec_dir = cvec.and_then(|cv| cv.dir_for_layer(i));
         hidden_k16_valid = ar_sandwich_norm(
             comm,
             sh.tp_size,
@@ -281,9 +283,26 @@ pub(super) fn forward_backbone(
             num_tokens,
             h,
             did_mlp_dp,
-            want_next_k16,
+            want_next_k16 && cvec_dir.is_none(),
             stream,
         )?;
+        // Optional control vector projection removal (`--cvec-mode project`) on the replicated
+        // post-layer residual stream, fused with recomputing next-layer / final RMSNorm.
+        if let (Some(cv), Some(dir_ptr)) = (cvec, cvec_dir) {
+            ops_norm::cvec_project_rms_norm_fp16(
+                DeviceMutPtr::from_buf(&sc.d_residual),
+                dir_ptr,
+                next_norm,
+                DeviceMutPtr::from_buf(&sc.d_hidden),
+                num_tokens,
+                h,
+                cv.scale(),
+                pre_eps,
+                next_gemma,
+                stream,
+            )?;
+            hidden_k16_valid = false;
+        }
 
         // 2g. Tap post-layer residual stream for DFlash-2 when layer `i` is in `target_layer_ids`.
         if let (Some(df_sh), Some(taps)) = (df_shared, df_aux_taps) {

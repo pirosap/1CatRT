@@ -14,6 +14,7 @@ use onecat_models::{
 use onecat_ops::comm as ops_comm;
 use onecat_ops::{Comm, DeviceMutPtr, OnecatStream, Session, SmPartition, stream_sync};
 use onecat_plan::{EngineConfig, ModelConfig, SM70ExecutionPlan};
+use onecat_weights::ControlVectorHost;
 use tracing::info;
 
 use crate::request::TokenLogprobInfo;
@@ -42,6 +43,7 @@ pub(super) fn rank_worker_main(
     config: EngineConfig,
     model_cfg: ModelConfig,
     plan: SM70ExecutionPlan,
+    control_vector: Option<Arc<ControlVectorHost>>,
     graph_barrier: Arc<Barrier>,
     init_failed: Arc<AtomicBool>,
     spec_batch_limit: Arc<AtomicUsize>,
@@ -59,6 +61,7 @@ pub(super) fn rank_worker_main(
         config,
         model_cfg,
         plan,
+        control_vector,
         graph_barrier,
         init_failed,
         spec_batch_limit,

@@ -10,6 +10,7 @@ use onecat_engine::{
     SpecSteadySummary, TokenOutput,
 };
 use onecat_plan::{EngineConfig, SchedulerPolicyConfig};
+use onecat_weights::ControlVectorHost;
 
 use crate::bench_report::{
     compute_stream_overlap, format_bench_concurrency_line, format_bench_spec_line,
@@ -28,6 +29,7 @@ pub(crate) struct BenchOptions<'a> {
     pub(crate) bench_sampling: SamplingParams,
     pub(crate) prefix_mode: BenchPrefixMode,
     pub(crate) spec_gpu_timing: bool,
+    pub(crate) control_vector: Option<Arc<ControlVectorHost>>,
     pub(crate) scheduler_policy: SchedulerPolicyConfig,
 }
 
@@ -405,11 +407,13 @@ pub(crate) async fn run_bench(cfg: EngineConfig, opts: BenchOptions<'_>) -> Resu
         bench_sampling,
         prefix_mode,
         spec_gpu_timing,
+        control_vector,
         scheduler_policy,
     } = opts;
-    let engine = Arc::new(OnecatEngine::start_with_scheduler_config(
+    let engine = Arc::new(OnecatEngine::start_with_options(
         cfg,
         scheduler_policy,
+        control_vector,
     )?);
     let plan = engine.plan();
     let st = engine.startup();

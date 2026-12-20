@@ -20,7 +20,7 @@ use clap::Parser;
 use onecat_engine::OnecatEngine;
 use onecat_ops::probe_all_devices;
 use onecat_plan::{EngineConfig, KvCodecKind};
-use onecat_weights::RebalanceStageRequest;
+use onecat_weights::{ControlVectorHost, RebalanceStageRequest};
 use tracing_subscriber::EnvFilter;
 
 use crate::audit_ptx::{AuditPtxArgs, run_audit_ptx};
@@ -265,9 +265,14 @@ async fn main() -> Result<()> {
             seed,
             prefix_mode,
             spec_gpu_timing,
+            cvec,
             scheduler,
         } => {
             let sched_policy = scheduler.into_policy_config()?;
+            let control_vector = cvec
+                .into_spec()?
+                .map(|spec| ControlVectorHost::load_gguf(&spec).map(Arc::new))
+                .transpose()?;
             let resolved_max_concurrency =
                 resolve_bench_max_concurrency(concurrency, max_concurrency)?;
             let resolved_max_context =
@@ -345,6 +350,10 @@ async fn main() -> Result<()> {
                 ..defaults
             };
             if cfg.pp_size > 1 && cfg.pp_stage > 0 {
+                anyhow::ensure!(
+                    control_vector.is_none(),
+                    "--control-vector is currently supported on single-node TP (pp == 1) only"
+                );
                 return onecat_engine::pp_worker::run_pp_worker_with_scheduler_config(
                     cfg,
                     sched_policy,
@@ -371,6 +380,7 @@ async fn main() -> Result<()> {
                     bench_sampling,
                     prefix_mode,
                     spec_gpu_timing,
+                    control_vector,
                     scheduler_policy: sched_policy,
                 },
             )
@@ -417,9 +427,14 @@ async fn main() -> Result<()> {
             lora,
             pd_prefill,
             pd_min_prompt,
+            cvec,
             scheduler,
         } => {
             let sched_policy = scheduler.into_policy_config()?;
+            let control_vector = cvec
+                .into_spec()?
+                .map(|spec| ControlVectorHost::load_gguf(&spec).map(Arc::new))
+                .transpose()?;
             let default_chat_template_kwargs = default_chat_template_kwargs
                 .as_deref()
                 .map(cli_args::parse_default_chat_template_kwargs)
@@ -507,6 +522,10 @@ async fn main() -> Result<()> {
                 ..defaults
             };
             if cfg.pp_size > 1 && cfg.pp_stage > 0 {
+                anyhow::ensure!(
+                    control_vector.is_none(),
+                    "--control-vector is currently supported on single-node TP (pp == 1) only"
+                );
                 return onecat_engine::pp_worker::run_pp_worker_with_scheduler_config(
                     cfg,
                     sched_policy,
@@ -527,9 +546,10 @@ async fn main() -> Result<()> {
                 allowed_local_media_path,
                 allow_private_media_urls,
             );
-            let engine = Arc::new(OnecatEngine::start_with_scheduler_config(
+            let engine = Arc::new(OnecatEngine::start_with_options(
                 cfg,
                 sched_policy,
+                control_vector,
             )?);
             for (lora_name, lora_path) in &startup_loras {
                 let info = engine.load_lora_adapter(lora_name, lora_path)?;

@@ -6764,6 +6764,18 @@ unsafe extern "C" {
         numel: i64,
         stream: OnecatStream,
     ) -> OnecatStatus;
+    pub fn onecat_cvec_project_rms_norm_fp16(
+        residual_inout: *mut c_void,
+        direction: *const f32,
+        norm_weight: *const c_void,
+        norm_output: *mut c_void,
+        num_tokens: i32,
+        hidden_size: i32,
+        scale: f32,
+        eps: f32,
+        gemma_style: bool,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
     pub fn onecat_hc_rms_norm_fp16(
         desc: *const OnecatHcNormDesc,
         stream: OnecatStream,

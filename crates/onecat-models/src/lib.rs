@@ -657,6 +657,17 @@ pub trait ModelRunner: Send {
         Vec::new()
     }
 
+    /// Installs a runtime control vector (`--control-vector` / `--cvec-mode project`) onto
+    /// this rank BEFORE CUDA Graph capture so eager steps and captured graphs apply it identically.
+    fn set_control_vector(
+        &mut self,
+        _sess: &Session,
+        _cvec: &onecat_weights::ControlVectorHost,
+        _stream: OnecatStream,
+    ) -> Result<()> {
+        bail!("control_vector_unsupported: control vector projection is not supported by this model runner")
+    }
+
     /// Optional eager collective warmup (e.g. Qwen4 TP4 `HcPeerPool` P2P allocation) called once
     /// in lockstep across all TP ranks at boot/wake BEFORE any concurrent Prefill Lane runs.
     fn warmup_comm(

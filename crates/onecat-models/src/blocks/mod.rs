@@ -2,6 +2,7 @@
 // 1Cat-vLLM 2.0.0 — Shared Zero-Unsafe Runtime Building Blocks & `ModelContext` Helpers.
 
 pub mod cancel_gate;
+pub mod cvec;
 pub mod dcp;
 pub mod dense_ops;
 pub mod dflash2;
@@ -24,6 +25,7 @@ pub mod vision_bridge;
 pub use cancel_gate::{
     CANCEL_PACER_MIN_TOKENS, ForwardOutcome, LayerCancelPacer, StepCancelContext, StepCancelGate,
 };
+pub use cvec::GpuControlVector;
 pub use dcp::{DcpAttentionArgs, DcpAttentionState, VocabParallelEmbed};
 pub use dense_ops::{DenseGqaBuffers, DenseGqaDims, forward_dense_gqa_attn, forward_dense_mlp};
 pub use dflash2::{

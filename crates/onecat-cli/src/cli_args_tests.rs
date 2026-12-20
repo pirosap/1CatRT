@@ -476,3 +476,55 @@ fn pd_disaggregation_serve_and_router_flags_parse_cleanly() {
     assert_eq!(decode, vec!["http://127.0.0.1:18002".to_string()]);
     assert_eq!(port, 18000);
 }
+
+#[test]
+fn serve_and_bench_control_vector_flags_parse_with_defaults_and_overrides() {
+    let default_serve = Cli::try_parse_from(["onecat", "serve", "--model", "/m"]).unwrap();
+    let Commands::Serve { cvec, .. } = default_serve.command else {
+        unreachable!()
+    };
+    assert!(cvec.into_spec().unwrap().is_none());
+
+    let custom_serve = Cli::try_parse_from([
+        "onecat",
+        "serve",
+        "--model",
+        "/m",
+        "--control-vector",
+        "/tmp/refusal.gguf",
+        "--cvec-mode",
+        "project",
+        "--control-vector-scale",
+        "1.25",
+        "--control-vector-layer-range",
+        "1",
+        "51",
+    ])
+    .unwrap();
+    let Commands::Serve { cvec, .. } = custom_serve.command else {
+        unreachable!()
+    };
+    let spec = cvec.into_spec().unwrap().unwrap();
+    assert_eq!(spec.path, PathBuf::from("/tmp/refusal.gguf"));
+    assert_eq!(spec.mode, onecat_weights::ControlVectorMode::Project);
+    assert!((spec.scale - 1.25).abs() < 1e-6);
+    assert_eq!(spec.layer_start, Some(1));
+    assert_eq!(spec.layer_end, Some(51));
+
+    let bad_range = Cli::try_parse_from([
+        "onecat",
+        "serve",
+        "--model",
+        "/m",
+        "--control-vector",
+        "/tmp/refusal.gguf",
+        "--control-vector-layer-range",
+        "40",
+        "10",
+    ])
+    .unwrap();
+    let Commands::Serve { cvec, .. } = bad_range.command else {
+        unreachable!()
+    };
+    assert!(cvec.into_spec().is_err());
+}

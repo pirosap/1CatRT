@@ -29,6 +29,7 @@ use onecat_ops::{Comm, Session, SmPartition, probe_all_devices, verify_abi_versi
 use onecat_plan::{
     EngineConfig, ModelConfig, PdRole, SM70ExecutionPlan, SchedulerPolicyConfig, SpecAccelPolicy,
 };
+use onecat_weights::ControlVectorHost;
 use tokio::sync::mpsc as tokio_mpsc;
 use tracing::{info, warn};
 
@@ -108,6 +109,17 @@ impl OnecatEngine {
         config: EngineConfig,
         scheduler_policy: SchedulerPolicyConfig,
     ) -> Result<Self> {
+        Self::start_with_options(config, scheduler_policy, None)
+    }
+
+    /// Boots the engine with an explicit [`SchedulerPolicyConfig`] and optional runtime
+    /// control vector (`--control-vector` / `--cvec-mode project`), installed onto every TP rank
+    /// before CUDA Graph capture.
+    pub fn start_with_options(
+        config: EngineConfig,
+        scheduler_policy: SchedulerPolicyConfig,
+        control_vector: Option<Arc<ControlVectorHost>>,
+    ) -> Result<Self> {
         let t_total = Instant::now();
         let t_boot = Instant::now();
 
@@ -152,6 +164,9 @@ impl OnecatEngine {
 
         // Multi-node Pipeline-Parallel path (PP > 1, Stage 0 coordinator).
         if config.pp_size > 1 {
+            if control_vector.is_some() {
+                bail!("--control-vector is currently supported on single-node TP (pp == 1) only");
+            }
             return pd_api::start_pp_engine(config, model_cfg, plan, tokenizer, eos_token_ids);
         }
 
@@ -218,6 +233,7 @@ impl OnecatEngine {
             let cfg_clone = config.clone();
             let model_cfg_clone = model_cfg.clone();
             let plan_clone = plan.clone();
+            let cvec_clone = control_vector.clone();
             let barrier_clone = Arc::clone(&graph_barrier);
             let init_failed_clone = Arc::clone(&init_failed);
             let limit_clone = Arc::clone(&spec_batch_limit);
@@ -239,6 +255,7 @@ impl OnecatEngine {
                         cfg_clone,
                         model_cfg_clone,
                         plan_clone,
+                        cvec_clone,
                         barrier_clone,
                         init_failed_clone,
                         limit_clone,

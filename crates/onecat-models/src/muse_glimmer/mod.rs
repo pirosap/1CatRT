@@ -31,8 +31,8 @@ use crate::blocks::dflash2::{
     DFlash2DraftHeadMode, DFlash2HostConfig, DFlash2Meta, SharedDFlash2Engine, detect_dflash2_meta,
 };
 use crate::blocks::{
-    ForwardOutcome, LmHeadConfig, LmHeadWeight, PagedKvArena, StepCancelContext, StepDeviceStaging,
-    StepStagingConfig, UnifiedLmHead, resolve_max_batch,
+    ForwardOutcome, GpuControlVector, LmHeadConfig, LmHeadWeight, PagedKvArena, StepCancelContext,
+    StepDeviceStaging, StepStagingConfig, UnifiedLmHead, resolve_max_batch,
 };
 
 use self::layers::forward_backbone;
@@ -54,6 +54,7 @@ pub struct MuseGlimmerRank {
     max_batch: usize,
     dflash2: Option<SharedDFlash2Engine>,
     vision: MuseGlimmerVisionState,
+    cvec: Option<GpuControlVector>,
     capture_spec_k: usize,
     has_rope_pos_delta: bool,
 }
@@ -369,6 +370,7 @@ impl MuseGlimmerRank {
             max_batch,
             dflash2,
             vision,
+            cvec: None,
             capture_spec_k: df_steps,
             has_rope_pos_delta: false,
         })
@@ -458,6 +460,7 @@ impl MuseGlimmerRank {
             self.dflash2.as_ref().map(|d| d.shared.as_ref()),
             self.dflash2.as_ref().map(|d| d.d_aux_taps.as_slice()),
             Some(&mut self.vision),
+            self.cvec.as_ref(),
             num_seqs,
             num_tokens,
             max_q_len,

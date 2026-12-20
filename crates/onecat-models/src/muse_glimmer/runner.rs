@@ -11,7 +11,7 @@ use onecat_ops::{
 };
 use onecat_plan::AccelerationProfile;
 
-use crate::blocks::{SharedDFlash2Engine, SpecGpuTiming};
+use crate::blocks::{GpuControlVector, SharedDFlash2Engine, SpecGpuTiming};
 use crate::{
     ForwardOutcome, GraphCaptureDims, ModelRunner, MtpRoundInput, MtpSyncInput, StepCancelContext,
     StepInput,
@@ -383,5 +383,33 @@ impl ModelRunner for MuseGlimmerRank {
             dma_stream,
             done_event,
         )
+    }
+
+    fn set_control_vector(
+        &mut self,
+        sess: &Session,
+        cvec: &onecat_weights::ControlVectorHost,
+        stream: OnecatStream,
+    ) -> Result<()> {
+        let gpu_cvec = GpuControlVector::upload(
+            sess,
+            cvec,
+            self.shared.layers.len(),
+            self.shared.hidden_size as usize,
+            stream,
+        )?;
+        let (lo, hi) = gpu_cvec.active_layer_range();
+        tracing::info!(
+            rank = self.shared.rank,
+            mode = gpu_cvec.mode().as_str(),
+            scale = gpu_cvec.scale(),
+            active_layers = gpu_cvec.active_layers(),
+            layer_range = %format!("{lo}..={hi}"),
+            hidden_size = gpu_cvec.hidden_size(),
+            path = %cvec.path.display(),
+            "installed Muse-Glimmer runtime control vector"
+        );
+        self.cvec = Some(gpu_cvec);
+        Ok(())
     }
 }

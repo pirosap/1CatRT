@@ -95,6 +95,40 @@ pub fn add_fp16(
     Ok(())
 }
 
+/// Control vector orthogonal projection removal (`h -= scale * (h . v) * v`)
+/// fused with optional next-layer RMSNorm (`norm_output = RMSNorm(h_new, norm_weight)`).
+/// Passing `norm_output = DeviceMutPtr::null()` runs pure in-place projection only.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn cvec_project_rms_norm_fp16(
+    residual_inout: DeviceMutPtr,
+    direction_f32: DevicePtr,
+    norm_weight: DevicePtr,
+    norm_output: DeviceMutPtr,
+    num_tokens: i32,
+    hidden_size: i32,
+    scale: f32,
+    eps: f32,
+    gemma_style: bool,
+    stream: OnecatStream,
+) -> Result<()> {
+    check(unsafe {
+        ffi::onecat_cvec_project_rms_norm_fp16(
+            residual_inout.as_mut_ptr(),
+            direction_f32.as_typed_ptr::<f32>(),
+            norm_weight.as_ptr(),
+            norm_output.as_mut_ptr(),
+            num_tokens,
+            hidden_size,
+            scale,
+            eps,
+            gemma_style,
+            stream,
+        )
+    })?;
+    Ok(())
+}
+
 #[inline]
 pub fn silu_scale_fp16(
     x: DevicePtr,

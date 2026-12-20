@@ -1212,6 +1212,92 @@ bool test_norm_and_activations(OnecatSession sess, OnecatStream stream) {
     check_metrics("add_fp16 (numel=4099)", compare_f64(ref, got), 3e-3,
                   0.99999);
   }
+
+  // 5f. Control Vector Orthogonal Projection (+ Optional Fused RMSNorm)
+  {
+    struct CvecCase {
+      int T;
+      int H;
+      float scale;
+      bool do_norm;
+      bool gemma;
+      const char* label;
+    };
+    const CvecCase cases[] = {
+        {5, 6656, 1.0f, true, true, "cvec_project_rms_norm H=6656 gemma"},
+        {3, 6656, 1.35f, true, false, "cvec_project_rms_norm H=6656 std"},
+        {4, 131, 0.75f, false, false, "cvec_project_only H=131 scalar"},
+    };
+    const float eps = 1e-5f;
+    for (const auto& tc : cases) {
+      const size_t numel = static_cast<size_t>(tc.T) * tc.H;
+      std::vector<half> h_res(numel), h_w(tc.H);
+      std::vector<float> h_dir(tc.H);
+      for (auto& v : h_res) v = f32_to_h(dist(rng));
+      for (auto& v : h_w) v = f32_to_h(0.25f * dist(rng));
+      double norm2 = 0.0;
+      for (auto& v : h_dir) {
+        v = dist(rng);
+        norm2 += static_cast<double>(v) * static_cast<double>(v);
+      }
+      const double inv_norm = 1.0 / std::sqrt(norm2);
+      for (auto& v : h_dir) v = static_cast<float>(v * inv_norm);
+
+      DevBuf d_res(sess, numel * sizeof(half));
+      DevBuf d_dir(sess, static_cast<size_t>(tc.H) * sizeof(float));
+      DevBuf d_w(sess, static_cast<size_t>(tc.H) * sizeof(half));
+      DevBuf d_out(sess, numel * sizeof(half));
+      CHECK_OK(copy_h2d(d_res.ptr, h_res, stream));
+      CHECK_OK(copy_h2d(d_dir.ptr, h_dir, stream));
+      CHECK_OK(copy_h2d(d_w.ptr, h_w, stream));
+
+      CHECK_OK(onecat_cvec_project_rms_norm_fp16(
+          d_res.ptr, static_cast<const float*>(d_dir.ptr),
+          tc.do_norm ? d_w.ptr : nullptr, tc.do_norm ? d_out.ptr : nullptr,
+          tc.T, tc.H, tc.scale, eps, tc.gemma, stream));
+
+      std::vector<half> got_res(numel), got_out(numel);
+      CHECK_OK(copy_d2h(got_res, d_res.ptr, stream));
+      if (tc.do_norm) {
+        CHECK_OK(copy_d2h(got_out, d_out.ptr, stream));
+      }
+
+      std::vector<double> ref_res(numel), got_res_d(numel);
+      std::vector<double> ref_out(numel), got_out_d(numel);
+      for (int t = 0; t < tc.T; ++t) {
+        double dot = 0.0;
+        for (int c = 0; c < tc.H; ++c) {
+          dot += h_to_f64(h_res[static_cast<size_t>(t) * tc.H + c]) *
+                 static_cast<double>(h_dir[c]);
+        }
+        const double alpha = static_cast<double>(tc.scale) * dot;
+        double ss = 0.0;
+        for (int c = 0; c < tc.H; ++c) {
+          const size_t idx = static_cast<size_t>(t) * tc.H + c;
+          const double projected =
+              h_to_f64(h_res[idx]) - alpha * static_cast<double>(h_dir[c]);
+          ref_res[idx] = projected;
+          got_res_d[idx] = h_to_f64(got_res[idx]);
+          ss += projected * projected;
+        }
+        if (tc.do_norm) {
+          const double inv_rms =
+              1.0 / std::sqrt(ss / tc.H + static_cast<double>(eps));
+          for (int c = 0; c < tc.H; ++c) {
+            const size_t idx = static_cast<size_t>(t) * tc.H + c;
+            const double w_eff =
+                tc.gemma ? (1.0 + h_to_f64(h_w[c])) : h_to_f64(h_w[c]);
+            ref_out[idx] = ref_res[idx] * inv_rms * w_eff;
+            got_out_d[idx] = h_to_f64(got_out[idx]);
+          }
+        }
+      }
+      check_metrics(tc.label, compare_f64(ref_res, got_res_d), 5e-3, 0.99999);
+      if (tc.do_norm) {
+        check_metrics(tc.label, compare_f64(ref_out, got_out_d), 5e-3, 0.99999);
+      }
+    }
+  }
   return true;
 }
 

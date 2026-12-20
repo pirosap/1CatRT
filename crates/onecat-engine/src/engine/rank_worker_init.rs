@@ -18,7 +18,7 @@ use onecat_ops::{
     Comm, Event, GraphCache, OnecatStream, PinnedBuf, Session, Stream, device_query, stream_sync,
 };
 use onecat_plan::{EngineConfig, ModelConfig, SM70ExecutionPlan};
-use onecat_weights::{LoadOptions, WeightArena};
+use onecat_weights::{ControlVectorHost, LoadOptions, WeightArena};
 use tracing::{info, warn};
 
 use super::sampler::SamplerBuffers;
@@ -38,6 +38,7 @@ pub(super) struct RankCtx {
     pub(super) config: EngineConfig,
     pub(super) model_cfg: ModelConfig,
     pub(super) plan: SM70ExecutionPlan,
+    pub(super) control_vector: Option<Arc<ControlVectorHost>>,
     pub(super) graph_barrier: Arc<Barrier>,
     pub(super) init_failed: Arc<AtomicBool>,
     pub(super) spec_batch_limit: Arc<AtomicUsize>,
@@ -529,7 +530,12 @@ pub(super) fn rank_worker_init(ctx: &RankCtx) -> Result<(ActiveRankState, RankIn
             after_load.free_vram_bytes,
             ctx.plan.block_size,
         );
-        let runner = build_model_runner(&ctx.sess, arena, &ctx.model_cfg, &rank_plan, ctx.rank)?;
+        let mut runner = build_model_runner(&ctx.sess, arena, &ctx.model_cfg, &rank_plan, ctx.rank)?;
+        if let Some(ref cvec) = ctx.control_vector {
+            let stream = ctx.sess.compute_stream();
+            runner.set_control_vector(&ctx.sess, cvec, stream)?;
+            stream_sync(stream)?;
+        }
         // Different ranks may downsize the draft batch differently. Capture exactly the same
         // set of graphs on every rank or a larger rank can deadlock at its next barrier.
         ctx.spec_batch_limit.fetch_min(
