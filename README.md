@@ -43,7 +43,7 @@
 
 ## Fork notes
 
-This repository is a **fork** of [1CatAI/1CatRT](https://github.com/1CatAI/1CatRT) (Apache-2.0), maintained under **pirosap**. The public branch `pirosap/glimmer-vision-cvec` starts from official main [`2c1fdd7dd5edd9cb9912ad006eb70be787c5a74b`](https://github.com/1CatAI/1CatRT/commit/2c1fdd7dd5edd9cb9912ad006eb70be787c5a74b) and adds the two modifications below. The `main` branch tracks the official repository unchanged. `LICENSE` and `NOTICE` are kept as-is.
+This repository is a **fork** of [1CatAI/1CatRT](https://github.com/1CatAI/1CatRT) (Apache-2.0), maintained under **pirosap**. The public branch `pirosap/glimmer-vision-cvec` starts from official main [`2c1fdd7dd5edd9cb9912ad006eb70be787c5a74b`](https://github.com/1CatAI/1CatRT/commit/2c1fdd7dd5edd9cb9912ad006eb70be787c5a74b) and adds the three modifications below. The `main` branch tracks the official repository unchanged. `LICENSE` and `NOTICE` are kept as-is.
 
 ### 1. Muse-Glimmer 1.5 vision support (ported)
 
@@ -56,6 +56,14 @@ Changed areas (21 files): `crates/onecat-models/src/muse_glimmer/` (vision runti
 Provenance: the refusal direction vector from [alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction) (SHA-256 `9665431790c4797100c66a4c48a0e548ee8cb06e43db078e3841bfbdd9d165fe`; the vector file is **not** bundled with this repository — download it from the link above) and the llama.cpp control-vector specification (`--cvec-mode project`, `h -= s · (h · v) · v`).
 
 Changed areas (21 files): `crates/onecat-cli/` (control-vector CLI flags), `crates/onecat-engine/` (per-rank vector install), `crates/onecat-models/src/blocks/cvec.rs` and `crates/onecat-models/src/muse_glimmer/` (per-layer projection), `crates/onecat-weights/src/cvec.rs` (GGUF control-vector parser), `crates/onecat-ops/`, `crates/onecat-sys/`, `csrc/sm70/kernels/norm_quant/cvec_project.cu` (SM70 kernel) and tests.
+
+### 3. Built-in web monitor (`/monitor`)
+
+Provenance: the monitor UI layout and presentation were inspired by the monitor GUI in [sFNX](https://github.com/pirosap/sfnx) (MIT). Many thanks to sFNX for the design inspiration. This monitor is a clean-room implementation written from scratch for 1CatRT (Apache-2.0); no code fragments from sFNX were reused.
+
+Adds a self-contained, single-HTML sFNX-style monitor served at `GET /monitor` (with zero external CDN dependencies), paired with the existing `GET /v1/1cat/status` endpoint and a new auth-protected `GET /v1/1cat/monitor/hw` hardware-telemetry endpoint. It can be disabled at launch with `--no-monitor`. When `--api-key` authentication is enabled, the API key entered in the UI is stored only in tab-scoped `sessionStorage` and sent via the `Authorization` header (never passed in URL query parameters). Both light and dark themes use a blue palette (royal blue to ultramarine) to visually distinguish 1CatRT from sFNX (warm), Strata (green) and Project Maya (purple).
+
+Changed areas (8 files): `crates/onecat-serve/src/monitor.html`, `crates/onecat-serve/src/monitor.rs`, `crates/onecat-serve/src/lib.rs`, `crates/onecat-serve/src/ops_middleware.rs`, `crates/onecat-serve/src/ops_middleware_tests.rs` and `crates/onecat-cli/src/` (`cli_args.rs`, `cli_args_tests.rs`, `main.rs` for `--no-monitor`).
 
 ### Usage
 
