@@ -523,6 +523,9 @@ pub(crate) enum Commands {
         /// Minimum prompt tokens to offload to remote Prefill in `--pd-role decode` mode (default: 0 = all).
         #[arg(long, default_value_t = 0)]
         pd_min_prompt: usize,
+        /// Disable the built-in `/monitor` web dashboard and `/v1/1cat/monitor/hw` endpoint.
+        #[arg(long)]
+        no_monitor: bool,
         #[command(flatten)]
         cvec: ControlVectorCliArgs,
         #[command(flatten)]

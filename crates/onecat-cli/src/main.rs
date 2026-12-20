@@ -427,6 +427,7 @@ async fn main() -> Result<()> {
             lora,
             pd_prefill,
             pd_min_prompt,
+            no_monitor,
             cvec,
             scheduler,
         } => {
@@ -583,6 +584,7 @@ async fn main() -> Result<()> {
                 media_policy,
                 pd_prefill_peers: pd_prefill,
                 pd_min_prompt_tokens: pd_min_prompt,
+                enable_monitor: !no_monitor,
                 ..onecat_serve::ServeOpsConfig::default()
             };
             onecat_serve::serve_with_ops(engine, &host, port, ops_cfg).await

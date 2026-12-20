@@ -24,7 +24,9 @@ fn test_app(cfg: ServeOpsConfig) -> (Router, Arc<OpsState>) {
             }),
         )
         .route("/metrics", get(|| async { (StatusCode::OK, "metrics") }))
+        .route("/monitor", get(|| async { (StatusCode::OK, "monitor") }))
         .route("/v1/1cat/status", get(|| async { StatusCode::OK }))
+        .route("/v1/1cat/monitor/hw", get(|| async { StatusCode::OK }))
         .route("/v1/sm70/acceleration", get(|| async { StatusCode::OK }))
         .route(
             "/v1/chat/completions",
@@ -762,4 +764,58 @@ async fn force_shutdown_terminates_hung_sse_and_empty_api_key_disables_auth() {
     .unwrap();
     assert!(body.is_empty());
     assert_eq!(ops.inflight(), 0);
+}
+
+#[tokio::test]
+async fn monitor_html_bypasses_auth_while_hw_probe_requires_key() {
+    let cfg = ServeOpsConfig {
+        api_key: Some("sk-monitor-secret".to_string()),
+        max_queue_depth: 1,
+        ..Default::default()
+    };
+    let (app, ops) = test_app(cfg);
+
+    // /monitor serves the static shell without exposing telemetry or secrets
+    let html_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/monitor")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(html_resp.status(), StatusCode::OK);
+    assert_eq!(ops.inflight(), 0);
+
+    // /v1/1cat/monitor/hw requires the configured API key
+    let unauth_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/1cat/monitor/hw")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+    // Authenticated /v1/1cat/monitor/hw succeeds without consuming a queue slot
+    let _busy = ops.try_acquire_slot().expect("first slot available");
+    let auth_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/1cat/monitor/hw")
+                .header(header::AUTHORIZATION, "Bearer sk-monitor-secret")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth_resp.status(), StatusCode::OK);
 }

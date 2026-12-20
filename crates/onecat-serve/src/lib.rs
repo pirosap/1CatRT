@@ -17,6 +17,7 @@ mod media_parse;
 pub mod media_policy;
 pub mod metrics;
 mod metrics_spec;
+pub mod monitor;
 pub mod openai;
 mod openai_completion_stream;
 mod openai_multi_stream;
@@ -97,6 +98,7 @@ pub struct ServeState {
     pub parser_family: ParserFamily,
     pub metrics: Arc<ServeMetrics>,
     pub ops: Arc<OpsState>,
+    pub monitor_hw: Option<Arc<monitor::MonitorHwSampler>>,
     pub vision_meta: VisionModelMetadata,
     pub http_client: reqwest::Client,
     pub created_unix: u64,
@@ -161,6 +163,13 @@ impl ServeState {
             OpsState::new(ops_cfg, Arc::clone(&metrics)).with_engine_alive_probe(alive_probe),
         );
         ops.set_sleeping(engine.is_sleeping());
+        let created_unix = unix_now();
+        let monitor_hw = ops.config.enable_monitor.then(|| {
+            Arc::new(monitor::MonitorHwSampler::new(
+                engine.plan().devices.clone(),
+                created_unix,
+            ))
+        });
         info!(
             model = %served_name,
             family = family_str,
@@ -171,6 +180,7 @@ impl ServeState {
             default_temperature = ?default_sampling.temperature,
             default_top_p = ?default_sampling.top_p,
             auth_enabled = ops.config.api_key.is_some(),
+            monitor_enabled = ops.config.enable_monitor,
             max_body_bytes = ops.config.max_body_bytes,
             max_queue_depth = ops.config.max_queue_depth,
             request_timeout_secs = ops.config.request_timeout_secs,
@@ -183,9 +193,10 @@ impl ServeState {
             parser_family,
             metrics,
             ops,
+            monitor_hw,
             vision_meta,
             http_client,
-            created_unix: unix_now(),
+            created_unix,
             default_sampling,
             close_think_token,
             open_think_token,
@@ -274,7 +285,7 @@ impl ServeState {
 
 pub fn build_router_from_state(state: ServeState) -> Router {
     let ops = Arc::clone(&state.ops);
-    let router = Router::new()
+    let mut router = Router::new()
         .route("/health", get(health_handler))
         .route("/ready", get(ready_handler))
         .route("/v1/models", get(models_handler))
@@ -305,7 +316,14 @@ pub fn build_router_from_state(state: ServeState) -> Router {
             post(lora_api::unload_lora_adapter_handler),
         )
         .route("/tokenize", post(tokenize_handler))
-        .route("/metrics", get(metrics_handler))
+        .route("/metrics", get(metrics_handler));
+    if ops.config.enable_monitor {
+        router = router
+            .route("/monitor", get(monitor::monitor_html_handler))
+            .route("/monitor/", get(monitor::monitor_html_handler))
+            .route("/v1/1cat/monitor/hw", get(monitor::monitor_hw_handler));
+    }
+    let router = router
         .with_state(state.clone())
         .merge(pd_api::pd_routes(state))
         .layer(axum::middleware::from_fn(pd_api::pd_peer_header_middleware));
@@ -363,13 +381,17 @@ pub async fn serve_http_with_ops(
     let listener = TcpListener::bind((host, port)).await?;
     let addr = listener.local_addr()?;
     info!(%addr, model = %served_name, version = env!("CARGO_PKG_VERSION"), "1Cat-vLLM API server listening");
+    let monitor_hint = if ops.config.enable_monitor {
+        ", /monitor, /v1/1cat/monitor/hw"
+    } else {
+        ""
+    };
     println!(
-        concat!(
-            "[1Cat-vLLM ",
-            env!("CARGO_PKG_VERSION"),
-            " SERVE] listening on http://{} (model={}, endpoints: /health, /ready, /v1/models, /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/responses, /v1/messages, /v1/messages/count_tokens, /v1/1cat/status, /v1/sm70/acceleration, /v1/radix_digest, /v1/sleep, /v1/wake, /v1/sleep_status, /v1/load_lora_adapter, /v1/unload_lora_adapter, /tokenize, /metrics)"
-        ),
-        addr, served_name
+        "[1Cat-vLLM {} SERVE] listening on http://{} (model={}, endpoints: /health, /ready, /v1/models, /v1/chat/completions, /v1/completions, /v1/embeddings, /v1/responses, /v1/messages, /v1/messages/count_tokens, /v1/1cat/status, /v1/sm70/acceleration, /v1/radix_digest, /v1/sleep, /v1/wake, /v1/sleep_status, /v1/load_lora_adapter, /v1/unload_lora_adapter, /tokenize, /metrics{})",
+        env!("CARGO_PKG_VERSION"),
+        addr,
+        served_name,
+        monitor_hint
     );
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal_with_drain(ops))

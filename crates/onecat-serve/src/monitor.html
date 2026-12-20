@@ -1,0 +1,963 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>1CatRT Monitor</title>
+<script>
+(function () {
+  try {
+    var saved = localStorage.getItem("onecat.monitor.theme");
+    var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.theme = saved || (prefersDark ? "dark" : "light");
+  } catch (_) {}
+})();
+</script>
+<style>
+:root {
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  --bg: #faf6f3;
+  --surface: #ffffff;
+  --surface-2: #f5eee9;
+  --border: #e9dcd3;
+  --border-soft: #f2e9e3;
+  --ink: #2b1d17;
+  --ink-soft: #4a372f;
+  --ink-muted: #7a665c;
+  --accent: #b4585c;
+  --accent-tint: #fbefee;
+  --accent-text: #974146;
+  --ok: #2e7d32;
+  --ok-tint: #eaf6ec;
+  --info: #0f88e6;
+  --info-tint: #e8f4ff;
+  --info-text: #0662ad;
+  --warn: #d48a06;
+  --warn-tint: #fff6e0;
+  --warn-text: #8a5a00;
+  --danger: #d9263c;
+  --danger-tint: #fdecee;
+  --danger-text: #ad182b;
+  --shadow: 0 1px 2px rgba(43, 29, 23, 0.05), 0 6px 16px rgba(43, 29, 23, 0.03);
+  color-scheme: light;
+}
+[data-theme="dark"] {
+  --bg: #141012;
+  --surface: #1c1719;
+  --surface-2: #251f21;
+  --border: #382e30;
+  --border-soft: #2b2325;
+  --ink: #f4ece7;
+  --ink-soft: #d9c8bf;
+  --ink-muted: #a6938a;
+  --accent: #e39e8d;
+  --accent-tint: rgba(227, 158, 141, 0.14);
+  --accent-text: #f0b5a6;
+  --ok: #5cc96e;
+  --ok-tint: rgba(92, 201, 110, 0.14);
+  --info: #42adff;
+  --info-tint: rgba(66, 173, 255, 0.14);
+  --info-text: #84c9ff;
+  --warn: #f4b63d;
+  --warn-tint: rgba(244, 182, 61, 0.14);
+  --warn-text: #f9cc6f;
+  --danger: #ff5b6f;
+  --danger-tint: rgba(255, 91, 111, 0.14);
+  --danger-text: #ff8e9c;
+  --shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--ink); font: 400 14px/1.5 var(--font-sans); }
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  display: flex; align-items: center; gap: 12px;
+  height: 54px; padding: 0 20px;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.brand { display: inline-flex; align-items: center; gap: 9px; font-weight: 700; font-size: 15px; letter-spacing: -0.01em; }
+.brand-mark {
+  width: 26px; height: 26px; border-radius: 8px;
+  background: var(--accent-tint); color: var(--accent-text);
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--border);
+}
+.topbar-sub { color: var(--ink-muted); font-size: 12px; }
+.spacer { flex: 1 1 auto; }
+.uptime-chip {
+  font: 500 12px/1 var(--font-mono); color: var(--ink-muted);
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 999px; padding: 6px 10px; font-variant-numeric: tabular-nums;
+}
+.pill {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 5px 11px; border-radius: 999px;
+  font-size: 12px; font-weight: 600;
+  background: var(--surface-2); color: var(--ink-soft); border: 1px solid var(--border);
+}
+.pill-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-muted); }
+.pill[data-state="idle"] .pill-dot { background: var(--ok); }
+.pill[data-state="prefill"] { background: var(--info-tint); color: var(--info-text); border-color: transparent; }
+.pill[data-state="prefill"] .pill-dot { background: var(--info); }
+.pill[data-state="generating"] { background: var(--accent-tint); color: var(--accent-text); border-color: transparent; }
+.pill[data-state="generating"] .pill-dot { background: var(--accent); }
+.pill[data-state="queued"], .pill[data-state="sleeping"] { background: var(--warn-tint); color: var(--warn-text); border-color: transparent; }
+.pill[data-state="queued"] .pill-dot, .pill[data-state="sleeping"] .pill-dot { background: var(--warn); }
+.pill[data-state="error"], .pill[data-state="auth"] { background: var(--danger-tint); color: var(--danger-text); border-color: transparent; }
+.pill[data-state="error"] .pill-dot, .pill[data-state="auth"] .pill-dot { background: var(--danger); }
+
+.icon-btn {
+  width: 34px; height: 34px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--ink-soft);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.icon-btn:hover { background: var(--surface-2); }
+.icon-btn svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+.wrap { max-width: 1320px; margin: 0 auto; padding: 18px 20px 28px; display: flex; flex-direction: column; gap: 14px; }
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 14px; padding: 16px 18px; box-shadow: var(--shadow);
+}
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-muted); }
+.muted { color: var(--ink-muted); }
+.small { font-size: 12px; }
+.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+.auth-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  background: var(--warn-tint); border: 1px solid var(--warn); border-radius: 12px;
+  padding: 10px 14px; color: var(--warn-text);
+}
+.auth-bar[hidden] { display: none; }
+.auth-bar input {
+  flex: 1 1 220px; max-width: 340px; height: 34px; padding: 0 10px;
+  border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--ink); font: 400 13px var(--font-mono);
+}
+.btn {
+  height: 34px; padding: 0 13px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--ink); font: 600 13px var(--font-sans); cursor: pointer;
+}
+.btn-primary { background: var(--accent); color: #ffffff; border-color: transparent; }
+.btn:hover { filter: brightness(0.96); }
+
+.badges { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.badge {
+  font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px;
+  background: var(--surface-2); color: var(--ink-muted); border: 1px solid var(--border-soft);
+  opacity: 0.55; transition: opacity 140ms ease, background 140ms ease;
+}
+.badge.on { opacity: 1; background: var(--ok-tint); color: var(--ok); border-color: transparent; }
+.badge.on[data-s="prefill"] { background: var(--info-tint); color: var(--info-text); }
+.badge.on[data-s="generating"] { background: var(--accent-tint); color: var(--accent-text); }
+.badge.on[data-s="queued"], .badge.on[data-s="sleeping"] { background: var(--warn-tint); color: var(--warn-text); }
+.badge.on[data-s="error"] { background: var(--danger-tint); color: var(--danger-text); }
+
+.model-name { margin-top: 8px; font-size: 16px; font-weight: 700; letter-spacing: -0.01em; }
+.model-hw { margin-top: 2px; font-size: 13px; color: var(--ink-muted); }
+.state-row {
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border-soft);
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+.state-label { font-weight: 600; font-size: 14px; }
+
+.metrics-grid {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+}
+.tile {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 14px; padding: 14px 16px 12px; box-shadow: var(--shadow);
+  display: flex; flex-direction: column; min-width: 0;
+}
+.tile-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.tile-title { font-size: 12px; font-weight: 600; color: var(--ink-muted); }
+.tile-val-row { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; min-width: 0; }
+.tile-val { font-size: 28px; font-weight: 700; line-height: 1.1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.tile-unit { font-size: 13px; font-weight: 500; color: var(--ink-muted); white-space: nowrap; }
+.tile-sub {
+  margin-top: 6px; font-size: 12px; line-height: 1.4; color: var(--ink-muted);
+  min-height: 34px; overflow-wrap: anywhere;
+}
+.spark-wrap { margin-top: auto; padding-top: 8px; height: 38px; }
+.spark { width: 100%; height: 30px; display: block; overflow: visible; }
+.spark-area { fill: var(--accent); opacity: 0.14; }
+.spark-line { fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.tile[data-tone="info"] .spark-area { fill: var(--info); }
+.tile[data-tone="info"] .spark-line { stroke: var(--info); }
+.tile[data-tone="warn"] .spark-area { fill: var(--warn); }
+.tile[data-tone="warn"] .spark-line { stroke: var(--warn); }
+.tile[data-tone="ok"] .spark-area { fill: var(--ok); }
+.tile[data-tone="ok"] .spark-line { stroke: var(--ok); }
+
+.lower-grid { display: grid; grid-template-columns: minmax(290px, 360px) minmax(0, 1fr); gap: 14px; }
+.gauge-box { position: relative; width: 170px; height: 146px; margin: 10px auto 6px; }
+.gauge-svg { width: 170px; height: 170px; display: block; }
+.gauge-track { fill: none; stroke: var(--surface-2); stroke-width: 11; stroke-linecap: round; }
+.gauge-fill { fill: none; stroke: var(--accent); stroke-width: 11; stroke-linecap: round; transition: stroke-dasharray 200ms ease; }
+.gauge-fill[data-tone="warn"] { stroke: var(--warn); }
+.gauge-fill[data-tone="danger"] { stroke: var(--danger); }
+.gauge-center {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; padding-top: 8px; text-align: center;
+}
+.gauge-pct { font-size: 30px; font-weight: 700; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.gauge-sub { margin-top: 4px; font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+
+.bar-block { margin-top: 12px; }
+.bar-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12px; margin-bottom: 5px; }
+.bar-track { height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.bar-fill { height: 100%; width: 0%; border-radius: 999px; background: var(--accent); transition: width 200ms ease; }
+.bar-fill[data-tone="info"] { background: var(--info); }
+.bar-fill[data-tone="ok"] { background: var(--ok); }
+.bar-fill[data-tone="warn"] { background: var(--warn); }
+.bar-fill[data-tone="danger"] { background: var(--danger); }
+
+.facts {
+  margin: 12px 0 0; display: grid;
+  grid-template-columns: minmax(145px, 195px) minmax(0, 1fr);
+  row-gap: 8px; column-gap: 14px; font-size: 13px;
+}
+.facts dt { color: var(--ink-muted); font-weight: 500; }
+.facts dd { margin: 0; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+.footer-note {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
+  font-size: 12px; color: var(--ink-muted); padding: 0 2px;
+}
+@media (max-width: 1080px) {
+  .metrics-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lower-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 600px) {
+  .topbar { padding: 0 12px; }
+  .wrap { padding: 12px; }
+  .uptime-chip { display: none; }
+  .tile-val { font-size: 24px; }
+  .facts { grid-template-columns: 1fr; row-gap: 2px; }
+  .facts dd { margin-bottom: 8px; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <span class="brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+      </svg>
+    </span>
+    1CatRT
+  </span>
+  <span class="topbar-sub">Monitor</span>
+  <span class="spacer"></span>
+  <span class="uptime-chip" id="uptime-chip">up &ndash;</span>
+  <span class="pill" id="pill" data-state="idle" role="status" aria-live="polite">
+    <span class="pill-dot"></span><span id="pill-text">Connecting&hellip;</span>
+  </span>
+  <button class="icon-btn" id="auth-btn" type="button" title="API key" aria-label="Configure API key">
+    <svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"></circle><path d="M10.8 12.2 21 2"></path><path d="M18 5 21 8"></path><path d="M15 8 17.5 10.5"></path></svg>
+  </button>
+  <button class="icon-btn" id="theme-btn" type="button" title="Toggle light / dark theme" aria-label="Toggle theme">
+    <svg id="theme-icon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path></svg>
+  </button>
+</header>
+
+<main class="wrap">
+  <form class="auth-bar" id="auth-bar" hidden>
+    <span id="auth-msg" class="small">API key required to poll status endpoints. Stored in this tab only (sent via Authorization header).</span>
+    <input id="api-key-input" type="password" autocomplete="off" placeholder="Enter Bearer / API key">
+    <button class="btn btn-primary" type="submit">Apply</button>
+    <button class="btn" id="api-key-clear" type="button">Clear</button>
+  </form>
+
+  <section class="card">
+    <div class="card-head">
+      <span class="card-title">Model state</span>
+      <span class="badges" id="state-badges">
+        <span class="badge" data-s="idle">Idle</span>
+        <span class="badge" data-s="prefill">Prefill</span>
+        <span class="badge" data-s="generating">Generating</span>
+        <span class="badge" data-s="queued">Queued</span>
+        <span class="badge" data-s="sleeping">Sleeping</span>
+        <span class="badge" data-s="error">Error</span>
+      </span>
+    </div>
+    <div class="model-name" id="ms-model">&ndash;</div>
+    <div class="model-hw" id="ms-hw">Connecting to /v1/1cat/status&hellip;</div>
+    <div class="state-row">
+      <span class="state-label" id="state-label">Waiting for telemetry</span>
+      <span class="muted small mono" id="state-detail"></span>
+    </div>
+  </section>
+
+  <section class="metrics-grid" aria-label="Live metrics">
+    <article class="tile" data-tone="accent">
+      <div class="tile-head"><span class="tile-title">Decode speed</span></div>
+      <div class="tile-val-row"><span class="tile-val" id="m-decode-val">&ndash;</span><span class="tile-unit" id="m-decode-unit">t/s</span></div>
+      <div class="tile-sub" id="m-decode-sub">Waiting for decode steps</div>
+      <div class="spark-wrap"><svg class="spark" id="sp-decode" viewBox="0 0 160 30" preserveAspectRatio="none"></svg></div>
+    </article>
+
+    <article class="tile" data-tone="info">
+      <div class="tile-head"><span class="tile-title">Prefill speed</span></div>
+      <div class="tile-val-row"><span class="tile-val" id="m-prefill-val">&ndash;</span><span class="tile-unit" id="m-prefill-unit">t/s</span></div>
+      <div class="tile-sub" id="m-prefill-sub">Waiting for prefill chunks</div>
+      <div class="spark-wrap"><svg class="spark" id="sp-prefill" viewBox="0 0 160 30" preserveAspectRatio="none"></svg></div>
+    </article>
+
+    <article class="tile" data-tone="ok">
+      <div class="tile-head"><span class="tile-title" id="m-spec-title">DFlash-2 accept</span></div>
+      <div class="tile-val-row"><span class="tile-val" id="m-spec-val">&ndash;</span><span class="tile-unit" id="m-spec-unit">%</span></div>
+      <div class="tile-sub" id="m-spec-sub">Speculative draft acceptance</div>
+      <div class="spark-wrap"><svg class="spark" id="sp-spec" viewBox="0 0 160 30" preserveAspectRatio="none"></svg></div>
+    </article>
+
+    <article class="tile" data-tone="accent">
+      <div class="tile-head"><span class="tile-title">GPU load</span></div>
+      <div class="tile-val-row"><span class="tile-val" id="m-gpu-val">&ndash;</span><span class="tile-unit" id="m-gpu-unit">%</span></div>
+      <div class="tile-sub" id="m-gpu-sub">Per-GPU utilization</div>
+      <div class="spark-wrap"><svg class="spark" id="sp-gpu" viewBox="0 0 160 30" preserveAspectRatio="none"></svg></div>
+    </article>
+
+    <article class="tile" data-tone="info">
+      <div class="tile-head"><span class="tile-title">VRAM</span></div>
+      <div class="tile-val-row"><span class="tile-val" id="m-vram-val">&ndash;</span><span class="tile-unit" id="m-vram-unit">GB</span></div>
+      <div class="tile-sub" id="m-vram-sub">Per-GPU memory</div>
+      <div class="spark-wrap"><svg class="spark" id="sp-vram" viewBox="0 0 160 30" preserveAspectRatio="none"></svg></div>
+    </article>
+
+    <article class="tile" data-tone="warn">
+      <div class="tile-head"><span class="tile-title">GPU temp &amp; power</span></div>
+      <div class="tile-val-row"><span class="tile-val" id="m-temp-val">&ndash;</span><span class="tile-unit" id="m-temp-unit">&deg;C</span></div>
+      <div class="tile-sub" id="m-temp-sub">Hottest card / total draw</div>
+      <div class="spark-wrap"><svg class="spark" id="sp-temp" viewBox="0 0 160 30" preserveAspectRatio="none"></svg></div>
+    </article>
+
+    <article class="tile" data-tone="ok">
+      <div class="tile-head"><span class="tile-title">PCIe / Interconnect</span></div>
+      <div class="tile-val-row"><span class="tile-val" id="m-pcie-val">&ndash;</span><span class="tile-unit" id="m-pcie-unit"></span></div>
+      <div class="tile-sub" id="m-pcie-sub">Per-card PCIe link</div>
+      <div class="spark-wrap"><svg class="spark" id="sp-pcie" viewBox="0 0 160 30" preserveAspectRatio="none"></svg></div>
+    </article>
+
+    <article class="tile" data-tone="info">
+      <div class="tile-head"><span class="tile-title">Host CPU</span></div>
+      <div class="tile-val-row"><span class="tile-val" id="m-cpu-val">&ndash;</span><span class="tile-unit" id="m-cpu-unit">%</span></div>
+      <div class="tile-sub" id="m-cpu-sub">Host load &amp; RAM</div>
+      <div class="spark-wrap"><svg class="spark" id="sp-cpu" viewBox="0 0 160 30" preserveAspectRatio="none"></svg></div>
+    </article>
+  </section>
+
+  <section class="lower-grid">
+    <article class="card">
+      <div class="card-head">
+        <span class="card-title">Context &amp; KV cache</span>
+        <span class="muted small" id="ctx-note">KV pool occupancy</span>
+      </div>
+      <div class="gauge-box">
+        <svg class="gauge-svg" viewBox="0 0 120 120" aria-hidden="true">
+          <circle class="gauge-track" cx="60" cy="60" r="48" stroke-dasharray="226.2 301.6" transform="rotate(135 60 60)"></circle>
+          <circle class="gauge-fill" id="kv-gauge-fill" cx="60" cy="60" r="48" stroke-dasharray="0 301.6" transform="rotate(135 60 60)"></circle>
+        </svg>
+        <div class="gauge-center">
+          <span class="gauge-pct" id="kv-gauge-pct">0%</span>
+          <span class="gauge-sub" id="kv-gauge-sub">&ndash;</span>
+        </div>
+      </div>
+
+      <div class="bar-block">
+        <div class="bar-row"><span>Resident tokens vs max_model_len</span><span class="muted mono" id="ctx-max-text">&ndash;</span></div>
+        <div class="bar-track"><div class="bar-fill" id="ctx-max-bar" data-tone="info"></div></div>
+      </div>
+
+      <div class="bar-block">
+        <div class="bar-row"><span>Prefix cache hit rate</span><span class="muted mono" id="prefix-text">&ndash;</span></div>
+        <div class="bar-track"><div class="bar-fill" id="prefix-bar" data-tone="ok"></div></div>
+      </div>
+
+      <div class="bar-block">
+        <div class="bar-row"><span>System RAM</span><span class="muted mono" id="ram-text">&ndash;</span></div>
+        <div class="bar-track"><div class="bar-fill" id="ram-bar"></div></div>
+      </div>
+
+      <div class="bar-block">
+        <div class="bar-row"><span>Peak GPU temperature</span><span class="muted mono" id="temp-bar-text">&ndash;</span></div>
+        <div class="bar-track"><div class="bar-fill" id="temp-bar" data-tone="warn"></div></div>
+      </div>
+    </article>
+
+    <article class="card">
+      <div class="card-head">
+        <span class="card-title">Runtime &amp; scheduler telemetry</span>
+        <span class="muted small mono" id="last-updated">&ndash;</span>
+      </div>
+      <dl class="facts" id="runtime-facts">
+        <dt>Requests</dt><dd id="f-reqs">&ndash;</dd>
+        <dt>Context / KV pool</dt><dd id="f-ctx">&ndash;</dd>
+        <dt>Model &amp; quant</dt><dd id="f-model">&ndash;</dd>
+        <dt>Speculative</dt><dd id="f-spec">&ndash;</dd>
+        <dt>Scheduler</dt><dd id="f-sched">&ndash;</dd>
+        <dt>Latencies</dt><dd id="f-lat">&ndash;</dd>
+        <dt>Prefix / HiCache</dt><dd id="f-prefix">&ndash;</dd>
+        <dt>Totals (HTTP / Engine)</dt><dd id="f-totals">&ndash;</dd>
+        <dt>Acceleration</dt><dd id="f-accel">&ndash;</dd>
+      </dl>
+    </article>
+  </section>
+
+  <footer class="footer-note">
+    <span>Data sources: <span class="mono">/v1/1cat/status</span> &amp; <span class="mono">/v1/1cat/monitor/hw</span> (1s poll, pauses when tab hidden)</span>
+    <span class="mono" id="version-note">1CatRT</span>
+  </footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var MAX_POINTS = 60;
+  var POLL_MS = 1000;
+  var KEY_STORAGE = "onecat.monitor.apikey";
+  var THEME_STORAGE = "onecat.monitor.theme";
+
+  var hist = {
+    decode: [],
+    prefill: [],
+    spec: [],
+    gpu: [],
+    vram: [],
+    temp: [],
+    power: [],
+    cpu: []
+  };
+
+  var timerId = null;
+  var authPaused = false;
+  var inFlight = false;
+
+  function el(id) { return document.getElementById(id); }
+
+  function getApiKey() {
+    try { return sessionStorage.getItem(KEY_STORAGE) || ""; } catch (_) { return ""; }
+  }
+  function setApiKey(v) {
+    try {
+      if (v) sessionStorage.setItem(KEY_STORAGE, v);
+      else sessionStorage.removeItem(KEY_STORAGE);
+    } catch (_) {}
+  }
+
+  function fmt(n, digits) {
+    if (n == null || !isFinite(n)) return "\u2013";
+    var d = digits == null ? 0 : digits;
+    return Number(n).toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+  }
+  function fmtK(n) {
+    if (n == null || !isFinite(n)) return "\u2013";
+    if (n >= 1000000) return (n / 1000000).toFixed(2) + "M";
+    if (n >= 10000) return (n / 1000).toFixed(1) + "k";
+    return fmt(n, 0);
+  }
+  function fmtGb(bytes, digits) {
+    if (bytes == null || !isFinite(bytes)) return "\u2013";
+    var gib = bytes / (1024 * 1024 * 1024);
+    return gib.toFixed(digits == null ? 1 : digits);
+  }
+  function fmtUptime(secs) {
+    if (secs == null || !isFinite(secs)) return "\u2013";
+    var s = Math.max(0, Math.floor(secs));
+    var d = Math.floor(s / 86400);
+    var h = Math.floor((s % 86400) / 3600);
+    var m = Math.floor((s % 3600) / 60);
+    var rem = s % 60;
+    if (d > 0) return d + "d " + h + "h " + m + "m";
+    if (h > 0) return h + "h " + m + "m " + rem + "s";
+    if (m > 0) return m + "m " + rem + "s";
+    return rem + "s";
+  }
+
+  function pushPoint(series, val) {
+    series.push(val == null || !isFinite(val) ? null : Number(val));
+    if (series.length > MAX_POINTS) series.shift();
+  }
+
+  function renderSpark(svgId, series, fixedMax) {
+    var svg = el(svgId);
+    if (!svg) return;
+    var vals = series.filter(function (v) { return v != null && isFinite(v); });
+    if (vals.length < 2) {
+      svg.innerHTML = "";
+      return;
+    }
+    var w = 160, h = 30, pad = 2;
+    var hi = fixedMax != null && fixedMax > 0 ? fixedMax : Math.max.apply(null, vals);
+    if (!isFinite(hi) || hi <= 0) hi = 1;
+    var n = series.length;
+    var pts = [];
+    for (var i = 0; i < n; i++) {
+      var v = series[i];
+      if (v == null || !isFinite(v)) continue;
+      var x = n === 1 ? w : (i / (n - 1)) * w;
+      var ratio = Math.max(0, Math.min(1, v / hi));
+      var y = (h - pad) - ratio * (h - pad * 2);
+      pts.push([x.toFixed(1), y.toFixed(1)]);
+    }
+    if (pts.length < 2) {
+      svg.innerHTML = "";
+      return;
+    }
+    var lineD = "M" + pts.map(function (p) { return p[0] + "," + p[1]; }).join(" L");
+    var areaD = lineD + " L" + pts[pts.length - 1][0] + "," + h + " L" + pts[0][0] + "," + h + " Z";
+    svg.innerHTML = '<path class="spark-area" d="' + areaD + '"></path><path class="spark-line" d="' + lineD + '"></path>';
+  }
+
+  function setTile(prefix, val, unit, sub) {
+    var vEl = el("m-" + prefix + "-val");
+    var uEl = el("m-" + prefix + "-unit");
+    var sEl = el("m-" + prefix + "-sub");
+    if (vEl) vEl.textContent = val == null ? "\u2013" : String(val);
+    if (uEl) uEl.textContent = unit || "";
+    if (sEl) sEl.textContent = sub || "";
+  }
+
+  function setPill(state, text) {
+    var p = el("pill");
+    if (p) p.dataset.state = state;
+    var t = el("pill-text");
+    if (t) t.textContent = text;
+  }
+
+  function setBadges(activeStates) {
+    var nodes = document.querySelectorAll("#state-badges .badge");
+    for (var i = 0; i < nodes.length; i++) {
+      var s = nodes[i].dataset.s;
+      nodes[i].classList.toggle("on", activeStates.indexOf(s) !== -1);
+    }
+  }
+
+  function updateThemeIcon() {
+    var isDark = document.documentElement.dataset.theme === "dark";
+    var icon = el("theme-icon");
+    if (!icon) return;
+    icon.innerHTML = isDark
+      ? '<circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"></path>'
+      : '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"></path>';
+  }
+
+  el("theme-btn").addEventListener("click", function () {
+    var next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem(THEME_STORAGE, next); } catch (_) {}
+    updateThemeIcon();
+  });
+  updateThemeIcon();
+
+  function showAuthBar(msg) {
+    var bar = el("auth-bar");
+    if (msg) el("auth-msg").textContent = msg;
+    bar.hidden = false;
+    el("api-key-input").value = getApiKey();
+  }
+
+  el("auth-btn").addEventListener("click", function () {
+    var bar = el("auth-bar");
+    if (bar.hidden) {
+      showAuthBar("Optional API key for protected servers (stored in sessionStorage only, sent via Authorization header).");
+      el("api-key-input").focus();
+    } else if (!authPaused) {
+      bar.hidden = true;
+    }
+  });
+
+  el("auth-bar").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    var val = el("api-key-input").value.trim();
+    setApiKey(val);
+    authPaused = false;
+    el("auth-bar").hidden = true;
+    pollNow();
+  });
+
+  el("api-key-clear").addEventListener("click", function () {
+    setApiKey("");
+    el("api-key-input").value = "";
+    authPaused = false;
+    pollNow();
+  });
+
+  function deriveState(st) {
+    if (st.sleeping) return { primary: "sleeping", active: ["sleeping"], label: "Engine sleeping" };
+    var reqs = st.requests || {};
+    var inf = st.inference || {};
+    var sched = st.scheduler || {};
+    var running = reqs.running || 0;
+    var waiting = reqs.waiting || 0;
+    var phase = (sched.phase || "").toLowerCase();
+    var active = [];
+    var primary = "idle";
+    var label = "Waiting for requests";
+
+    if (running > 0 || inf.gpu_step_in_flight) {
+      if (phase === "prefill" || (inf.gpu_step_tokens || 0) > Math.max(running * 8, 32)) {
+        primary = "prefill";
+        label = "Prefill";
+      } else {
+        primary = "generating";
+        label = "Generating";
+      }
+      active.push(primary);
+    } else {
+      active.push("idle");
+    }
+    if (waiting > 0) {
+      active.push("queued");
+      if (primary === "idle") {
+        primary = "queued";
+        label = "Queued";
+      }
+    }
+    return { primary: primary, active: active, label: label };
+  }
+
+  function renderAll(st, hw) {
+    var model = st.model || {};
+    var kv = st.kv || {};
+    var inf = st.inference || {};
+    var reqs = st.requests || {};
+    var sched = st.scheduler || {};
+    var prefix = st.prefix_cache || {};
+    var tp = st.throughput || {};
+    var accel = st.acceleration || {};
+    var spec = model.speculative || null;
+    var gpus = (hw && Array.isArray(hw.gpus)) ? hw.gpus : [];
+
+    // Header & uptime
+    if (hw && hw.uptime_secs != null) {
+      el("uptime-chip").textContent = "up " + fmtUptime(hw.uptime_secs);
+    }
+    el("version-note").textContent = (st.runtime || "1CatRT") + (st.engine_version ? " v" + st.engine_version : "");
+    el("last-updated").textContent = "updated " + new Date().toLocaleTimeString();
+
+    var stateInfo = deriveState(st);
+    setBadges(stateInfo.active);
+    var pillLabel = stateInfo.label;
+    if (stateInfo.primary === "generating" && inf.decode_tps > 0) {
+      pillLabel = fmt(inf.decode_tps, 1) + " t/s";
+    } else if (stateInfo.primary === "prefill" && inf.prefill_tps > 0) {
+      pillLabel = "Prefill " + fmt(inf.prefill_tps, 0) + " t/s";
+    }
+    setPill(stateInfo.primary, pillLabel);
+
+    // Model + hardware header (pirosap/local-patches layout)
+    var servedName = model.served_model_name || model.architecture || "1CatRT";
+    el("ms-model").textContent = servedName;
+    var gpuSummary = null;
+    if (gpus.length > 0) {
+      var names = gpus.map(function (g) { return g.name || st.gpu_name || "GPU"; });
+      var uniqNames = names.filter(function (v, idx) { return names.indexOf(v) === idx; });
+      gpuSummary = uniqNames.length === 1 && gpus.length > 1
+        ? gpus.length + "\u00d7 " + uniqNames[0]
+        : names.join(" + ");
+    } else if (st.gpu_name) {
+      var tpN = model.tensor_parallel_size || (st.devices ? st.devices.length : 1);
+      gpuSummary = tpN > 1 ? tpN + "\u00d7 " + st.gpu_name : st.gpu_name;
+    }
+    var hwParts = [
+      gpuSummary,
+      model.tensor_parallel_size ? "TP" + model.tensor_parallel_size : null,
+      model.quantization || null,
+      model.kv_cache_dtype ? "KV " + model.kv_cache_dtype : null,
+      spec && spec.method ? spec.method + (spec.num_speculative_tokens ? " K=" + spec.num_speculative_tokens : "") : null,
+      hw && hw.cpu_model ? hw.cpu_model : null,
+      hw && hw.ram_total_bytes ? fmtGb(hw.ram_total_bytes, 0) + " GiB RAM" : null
+    ].filter(Boolean);
+    el("ms-hw").textContent = hwParts.join(" \u00b7 ");
+
+    el("state-label").textContent = stateInfo.label;
+    var stepBits = [
+      "running " + (reqs.running || 0),
+      "waiting " + (reqs.waiting || 0),
+      "inflight " + (reqs.inflight || 0)
+    ];
+    if (inf.gpu_step_in_flight && inf.gpu_step_tokens > 0) {
+      stepBits.push("step " + fmt(inf.gpu_step_tokens, 0) + " tok");
+    }
+    if (hw && hw.uptime_secs != null) {
+      stepBits.push("up " + fmtUptime(hw.uptime_secs));
+    }
+    el("state-detail").textContent = stepBits.join(" \u00b7 ");
+
+    // 1. Decode speed
+    var decTps = inf.decode_tps > 0 ? inf.decode_tps : null;
+    pushPoint(hist.decode, inf.decode_tps || 0);
+    var decSub = [
+      tp.http_completion_tokens != null ? fmtK(tp.http_completion_tokens) + " out tok" : null,
+      sched.itl_samples > 0 ? "ITL p50 " + fmt(sched.itl_p50_ms, 1) + " ms" : null
+    ].filter(Boolean).join(" \u00b7 ") || "Last decode rate";
+    setTile("decode", decTps == null ? null : fmt(decTps, 1), "t/s", decSub);
+    renderSpark("sp-decode", hist.decode, null);
+
+    // 2. Prefill speed
+    var pfTps = inf.prefill_tps > 0 ? inf.prefill_tps : null;
+    pushPoint(hist.prefill, inf.prefill_tps || 0);
+    var pfSub = [
+      tp.total_prefill_tokens != null ? fmtK(tp.total_prefill_tokens) + " uncached tok" : null,
+      inf.prefill_yields > 0 ? fmt(inf.prefill_yields, 0) + " yields" : null
+    ].filter(Boolean).join(" \u00b7 ") || "Last prefill rate";
+    setTile("prefill", pfTps == null ? null : fmt(pfTps, 0), "t/s", pfSub);
+    renderSpark("sp-prefill", hist.prefill, null);
+
+    // 3. DFlash-2 / Speculative acceptance
+    if (spec) {
+      el("m-spec-title").textContent = (spec.method || "Speculative") + " accept";
+      var acceptPct = spec.draft_proposed > 0 ? (spec.draft_accept_rate || 0) * 100 : null;
+      pushPoint(hist.spec, acceptPct);
+      var specSub = spec.draft_proposed > 0
+        ? "avg " + fmt(spec.avg_accept_len, 2) + " tok/rd \u00b7 " + fmtK(spec.draft_accepted) + "/" + fmtK(spec.draft_proposed) + " \u00b7 " + fmtK(spec.rounds) + " rds"
+        : "Active (K\u2264" + (spec.num_speculative_tokens || 0) + (spec.dynamic ? " dynamic" : "") + ") \u00b7 no rounds yet";
+      setTile("spec", acceptPct == null ? "\u2013" : fmt(acceptPct, 1), acceptPct == null ? "" : "%", specSub);
+      renderSpark("sp-spec", hist.spec, 100);
+    } else {
+      el("m-spec-title").textContent = "Speculative";
+      pushPoint(hist.spec, null);
+      setTile("spec", "Off", "", "No draft model loaded");
+      renderSpark("sp-spec", hist.spec, 100);
+    }
+
+    // 4. GPU load
+    var multiGpu = gpus.length > 1;
+    var utils = gpus.map(function (g) { return g.util_pct; }).filter(function (v) { return v != null; });
+    var meanUtil = utils.length ? utils.reduce(function (a, b) { return a + b; }, 0) / utils.length : null;
+    pushPoint(hist.gpu, meanUtil);
+    var gpuSub = gpus.length
+      ? (multiGpu
+          ? gpus.map(function (g) { return "GPU " + g.index + " " + (g.util_pct == null ? "\u2013" : fmt(g.util_pct, 0) + "%"); }).join(" \u00b7 ")
+          : (gpus[0].name || st.gpu_name || ""))
+      : (st.gpu_name ? st.gpu_name + " (nvidia-smi unavailable)" : "No GPU telemetry");
+    setTile("gpu", meanUtil == null ? null : fmt(meanUtil, 0), meanUtil == null ? "" : "%", gpuSub);
+    renderSpark("sp-gpu", hist.gpu, 100);
+
+    // 5. VRAM
+    var memUsedList = gpus.map(function (g) { return g.mem_used_bytes; }).filter(function (v) { return v != null; });
+    var memTotalList = gpus.map(function (g) { return g.mem_total_bytes; }).filter(function (v) { return v != null; });
+    var totalUsed = memUsedList.length ? memUsedList.reduce(function (a, b) { return a + b; }, 0) : null;
+    var totalMem = memTotalList.length ? memTotalList.reduce(function (a, b) { return a + b; }, 0) : null;
+    pushPoint(hist.vram, totalUsed);
+    var vramPct = (totalUsed != null && totalMem > 0) ? (100 * totalUsed / totalMem) : null;
+    var vramSub = gpus.length
+      ? gpus.map(function (g) {
+          if (g.mem_used_bytes == null || !g.mem_total_bytes) return "GPU " + g.index + " \u2013";
+          var p = Math.round(100 * g.mem_used_bytes / g.mem_total_bytes);
+          return "GPU " + g.index + " " + fmtGb(g.mem_used_bytes, 1) + "/" + fmtGb(g.mem_total_bytes, 0) + " GiB (" + p + "%)";
+        }).join(" \u00b7 ")
+      : "Per-GPU VRAM unavailable";
+    setTile(
+      "vram",
+      totalUsed == null ? null : fmtGb(totalUsed, 1),
+      totalMem ? "/ " + fmtGb(totalMem, 0) + " GiB" + (vramPct != null ? " (" + Math.round(vramPct) + "%)" : "") : "GiB",
+      vramSub
+    );
+    renderSpark("sp-vram", hist.vram, totalMem || null);
+
+    // 6. GPU temp & power
+    var temps = gpus.map(function (g) { return g.temp_c; }).filter(function (v) { return v != null; });
+    var powers = gpus.map(function (g) { return g.power_w; }).filter(function (v) { return v != null; });
+    var pLims = gpus.map(function (g) { return g.power_limit_w; }).filter(function (v) { return v != null; });
+    var maxTemp = temps.length ? Math.max.apply(null, temps) : null;
+    var sumPower = powers.length ? powers.reduce(function (a, b) { return a + b; }, 0) : null;
+    var sumPLim = pLims.length ? pLims.reduce(function (a, b) { return a + b; }, 0) : null;
+    pushPoint(hist.temp, maxTemp);
+    pushPoint(hist.power, sumPower);
+    var tpSub = gpus.length
+      ? gpus.map(function (g) {
+          var tStr = g.temp_c == null ? "\u2013" : fmt(g.temp_c, 0) + "\u00b0C";
+          var pStr = g.power_w == null ? "" : " " + fmt(g.power_w, 0) + "W";
+          return "GPU " + g.index + " " + tStr + pStr;
+        }).join(" \u00b7 ")
+      : "Thermal / power unavailable";
+    var tempUnit = sumPower != null ? "\u00b0C \u00b7 " + fmt(sumPower, 0) + (sumPLim ? "/" + fmt(sumPLim, 0) : "") + " W" : "\u00b0C";
+    setTile("temp", maxTemp == null ? null : fmt(maxTemp, 0), maxTemp == null ? "" : tempUnit, tpSub);
+    renderSpark("sp-temp", hist.temp, 95);
+
+    // 7. PCIe / Interconnect (per-card summary matching pirosap/local-patches)
+    var pcieCards = gpus.filter(function (g) { return g.pcie_gen != null || g.pcie_gen_max != null || g.pcie_width != null; });
+    function fmtPcie(g) {
+      var gen = g.pcie_gen_max || g.pcie_gen;
+      return (gen ? "Gen" + gen : "PCIe") + (g.pcie_width != null ? " x" + g.pcie_width : "");
+    }
+    var meshTag = st.nvlink_full_mesh ? "NVLink full-mesh" : (model.tensor_parallel_size > 1 ? "PCIe TP" + model.tensor_parallel_size : "Single GPU");
+    if (pcieCards.length > 1) {
+      var links = pcieCards.map(fmtPcie);
+      var uniqLinks = links.filter(function (v, idx) { return links.indexOf(v) === idx; });
+      var idleCards = pcieCards.filter(function (g) { return g.pcie_gen != null && g.pcie_gen_max && g.pcie_gen < g.pcie_gen_max; });
+      var pcieSub = pcieCards.map(function (g) { return "GPU " + g.index + " " + fmtPcie(g); }).join(" \u00b7 ")
+        + " \u00b7 " + meshTag
+        + (idleCards.length ? " \u00b7 idle " + idleCards.map(function (g) { return "Gen" + g.pcie_gen; }).join("/") : "");
+      setTile("pcie", uniqLinks.length === 1 ? uniqLinks[0] : uniqLinks.join(" + "), uniqLinks.length === 1 ? "\u00d7" + pcieCards.length : "", pcieSub);
+    } else if (pcieCards.length === 1) {
+      var c0 = pcieCards[0];
+      var idleNote = (c0.pcie_gen != null && c0.pcie_gen_max && c0.pcie_gen < c0.pcie_gen_max) ? " \u00b7 idle Gen" + c0.pcie_gen : "";
+      setTile("pcie", fmtPcie(c0), "", meshTag + idleNote);
+    } else {
+      setTile("pcie", st.nvlink_full_mesh ? "NVLink" : "PCIe", model.tensor_parallel_size > 1 ? "TP" + model.tensor_parallel_size : "", st.sm_version || "Link telemetry unavailable");
+    }
+    renderSpark("sp-pcie", hist.power, sumPLim || null);
+
+    // 8. Host CPU
+    var cpuPct = hw && hw.cpu_pct != null ? hw.cpu_pct : null;
+    pushPoint(hist.cpu, cpuPct);
+    var cpuSub = [
+      hw && hw.cpu_threads ? hw.cpu_threads + " threads" : null,
+      hw && hw.ram_total_bytes ? "RAM " + fmtGb(hw.ram_used_bytes, 1) + "/" + fmtGb(hw.ram_total_bytes, 0) + " GiB" : null
+    ].filter(Boolean).join(" \u00b7 ") || "Host metrics unavailable";
+    setTile("cpu", cpuPct == null ? null : fmt(cpuPct, 0), cpuPct == null ? "" : "%", cpuSub);
+    renderSpark("sp-cpu", hist.cpu, 100);
+
+    // Lower-left: Context & KV gauge + progress bars
+    var blkTotal = kv.blocks_total || 0;
+    var blkFree = kv.blocks_free || 0;
+    var blkUsed = Math.max(0, blkTotal - blkFree);
+    var blkSize = kv.block_size || 16;
+    var usedTok = blkUsed * blkSize;
+    var capTok = kv.capacity_tokens || (blkTotal * blkSize);
+    var maxLen = model.max_model_len || kv.effective_max_context || 0;
+    var kvFrac = kv.utilization != null ? Math.max(0, Math.min(1, kv.utilization)) : (blkTotal > 0 ? blkUsed / blkTotal : 0);
+
+    var arc = el("kv-gauge-fill");
+    var dash = (226.2 * kvFrac).toFixed(1);
+    arc.setAttribute("stroke-dasharray", dash + " 301.6");
+    arc.style.opacity = 226.2 * kvFrac >= 2.5 ? "1" : "0";
+    if (kvFrac > 0.9) arc.dataset.tone = "danger";
+    else if (kvFrac > 0.75) arc.dataset.tone = "warn";
+    else delete arc.dataset.tone;
+
+    el("kv-gauge-pct").textContent = Math.round(kvFrac * 100) + "%";
+    el("kv-gauge-sub").textContent = capTok > 0 ? fmtK(usedTok) + " / " + fmtK(capTok) + " tok" : "\u2013";
+    el("ctx-note").textContent = fmt(blkUsed, 0) + " / " + fmt(blkTotal, 0) + " blocks";
+
+    var ctxRatio = maxLen > 0 ? Math.min(1, usedTok / maxLen) : 0;
+    el("ctx-max-text").textContent = maxLen > 0 ? fmtK(usedTok) + " / " + fmtK(maxLen) + " (" + Math.round(ctxRatio * 100) + "%)" : "\u2013";
+    el("ctx-max-bar").style.width = (ctxRatio * 100).toFixed(1) + "%";
+
+    var prefixRate = prefix.enabled && prefix.total_prompt_tokens > 0 ? (prefix.hit_rate || 0) : 0;
+    el("prefix-text").textContent = prefix.enabled
+      ? fmt(prefixRate * 100, 1) + "% (" + fmtK(prefix.hit_tokens || 0) + "/" + fmtK(prefix.total_prompt_tokens || 0) + " tok)"
+      : "Disabled";
+    el("prefix-bar").style.width = (Math.min(1, prefixRate) * 100).toFixed(1) + "%";
+
+    if (hw && hw.ram_total_bytes > 0 && hw.ram_used_bytes != null) {
+      var ramPct = 100 * hw.ram_used_bytes / hw.ram_total_bytes;
+      el("ram-text").textContent = fmtGb(hw.ram_used_bytes, 1) + " / " + fmtGb(hw.ram_total_bytes, 0) + " GiB (" + Math.round(ramPct) + "%)";
+      var ramBar = el("ram-bar");
+      ramBar.style.width = Math.min(100, ramPct).toFixed(1) + "%";
+      if (ramPct > 92) ramBar.dataset.tone = "danger";
+      else if (ramPct > 80) ramBar.dataset.tone = "warn";
+      else delete ramBar.dataset.tone;
+    } else {
+      el("ram-text").textContent = "\u2013";
+      el("ram-bar").style.width = "0%";
+    }
+
+    el("temp-bar-text").textContent = maxTemp == null ? "\u2013" : fmt(maxTemp, 0) + " \u00b0C";
+    var tBar = el("temp-bar");
+    tBar.style.width = maxTemp == null ? "0%" : Math.min(100, maxTemp).toFixed(1) + "%";
+    tBar.dataset.tone = maxTemp != null && maxTemp >= 82 ? "danger" : "warn";
+
+    // Lower-right: Runtime & Scheduler details
+    el("f-reqs").textContent = "running " + (reqs.running || 0) + " \u00b7 waiting " + (reqs.waiting || 0) + " \u00b7 inflight " + (reqs.inflight || 0);
+    el("f-ctx").textContent = "max_model_len " + fmt(maxLen, 0) + " \u00b7 KV capacity " + fmt(capTok, 0) + " tok (blk=" + blkSize + ", max_conc=" + (kv.configured_max_concurrency || "\u2013") + ")";
+    el("f-model").textContent = [model.family, model.architecture, model.quantization, "KV " + (model.kv_cache_dtype || "\u2013"), "parser " + (model.parser_family || "\u2013")].filter(Boolean).join(" \u00b7 ");
+    el("f-spec").textContent = spec
+      ? (spec.method || "spec") + " K\u2264" + (spec.num_speculative_tokens || 0) + (spec.dynamic ? " (dynamic)" : " (fixed)")
+        + " \u00b7 accept " + fmt((spec.draft_accept_rate || 0) * 100, 2) + "% \u00b7 avg " + fmt(spec.avg_accept_len, 2) + " tok/rd \u00b7 rounds " + fmt(spec.rounds || 0, 0)
+      : "Disabled";
+    el("f-sched").textContent = [
+      "policy=" + (sched.policy || "\u2013"),
+      "phase=" + (sched.phase || "\u2013"),
+      "preemptions=" + fmt(sched.preemptions_total || 0, 0),
+      "prefill/decode=" + fmt(sched.prefill_time_share_pct, 0) + "%/" + fmt(sched.decode_time_share_pct, 0) + "%"
+    ].join(" \u00b7 ");
+    el("f-lat").textContent = [
+      "queue p50/p95 " + fmt(sched.queue_wait_p50_ms, 1) + "/" + fmt(sched.queue_wait_p95_ms, 1) + " ms",
+      "ITL p50/p95/p99 " + fmt(sched.itl_p50_ms, 1) + "/" + fmt(sched.itl_p95_ms, 1) + "/" + fmt(sched.itl_p99_ms, 1) + " ms"
+    ].join(" \u00b7 ");
+    el("f-prefix").textContent = (prefix.enabled
+      ? "hits " + fmt(prefix.hits || 0, 0) + "/" + fmt(prefix.lookups || 0, 0) + " (" + fmt((prefix.hit_rate || 0) * 100, 1) + "%)"
+      : "Disabled")
+      + (kv.hicache_l2_blocks > 0 ? " \u00b7 HiCache L2 " + fmt(kv.hicache_l2_blocks, 0) + " blks" : "");
+    el("f-totals").textContent = "HTTP " + fmt(tp.http_prompt_tokens || 0, 0) + " in / " + fmt(tp.http_completion_tokens || 0, 0) + " out"
+      + " \u00b7 Engine " + fmt(tp.total_prefill_tokens || 0, 0) + " prefill / " + fmt(tp.total_decode_tokens || 0, 0) + " decode";
+    el("f-accel").textContent = [
+      accel.overall ? accel.overall + " (" + (accel.enabled_count || 0) + "/" + (accel.total_paths || 0) + ")" : null,
+      model.enable_cudagraph ? "CUDA graphs on" : "CUDA graphs off",
+      st.sm_version || null
+    ].filter(Boolean).join(" \u00b7 ");
+  }
+
+  function makeHeaders() {
+    var h = { "Accept": "application/json" };
+    var k = getApiKey();
+    if (k) h["Authorization"] = "Bearer " + k;
+    return h;
+  }
+
+  function scheduleNext() {
+    if (timerId != null) clearTimeout(timerId);
+    if (authPaused || document.hidden) return;
+    timerId = setTimeout(pollNow, POLL_MS);
+  }
+
+  function pollNow() {
+    if (inFlight || authPaused) return;
+    inFlight = true;
+    var headers = makeHeaders();
+    Promise.all([
+      fetch("/v1/1cat/status", { headers: headers, cache: "no-store" }),
+      fetch("/v1/1cat/monitor/hw", { headers: headers, cache: "no-store" }).catch(function () { return null; })
+    ]).then(function (resps) {
+      var stResp = resps[0];
+      var hwResp = resps[1];
+      if (stResp.status === 401 || (hwResp && hwResp.status === 401)) {
+        authPaused = true;
+        setPill("auth", "Auth required");
+        setBadges(["error"]);
+        el("state-label").textContent = "Authentication required";
+        el("state-detail").textContent = "Enter the server --api-key above to resume polling";
+        showAuthBar("Server requires --api-key (HTTP 401). Enter key to authenticate via Authorization header (stored in this tab only).");
+        return null;
+      }
+      if (!stResp.ok) {
+        throw new Error("status HTTP " + stResp.status);
+      }
+      var hwPromise = (hwResp && hwResp.ok) ? hwResp.json().catch(function () { return null; }) : Promise.resolve(null);
+      return Promise.all([stResp.json(), hwPromise]);
+    }).then(function (pair) {
+      if (!pair) return;
+      renderAll(pair[0], pair[1]);
+    }).catch(function (err) {
+      setPill("error", "Offline");
+      setBadges(["error"]);
+      el("state-label").textContent = "Disconnected";
+      el("state-detail").textContent = err && err.message ? err.message : "Failed to reach server";
+    }).finally(function () {
+      inFlight = false;
+      scheduleNext();
+    });
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      if (timerId != null) { clearTimeout(timerId); timerId = null; }
+    } else if (!authPaused) {
+      pollNow();
+    }
+  });
+
+  pollNow();
+})();
+</script>
+</body>
+</html>

@@ -528,3 +528,19 @@ fn serve_and_bench_control_vector_flags_parse_with_defaults_and_overrides() {
     };
     assert!(cvec.into_spec().is_err());
 }
+
+#[test]
+fn serve_no_monitor_flag_defaults_false_and_parses_true() {
+    let default_serve = Cli::try_parse_from(["onecat", "serve", "--model", "/m"]).unwrap();
+    let Commands::Serve { no_monitor, .. } = default_serve.command else {
+        unreachable!()
+    };
+    assert!(!no_monitor);
+
+    let disabled_serve =
+        Cli::try_parse_from(["onecat", "serve", "--model", "/m", "--no-monitor"]).unwrap();
+    let Commands::Serve { no_monitor, .. } = disabled_serve.command else {
+        unreachable!()
+    };
+    assert!(no_monitor);
+}
