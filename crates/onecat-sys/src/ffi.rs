@@ -6342,6 +6342,13 @@ unsafe extern "C" {
         dtype: OnecatDtype,
         stream: OnecatStream,
     ) -> OnecatStatus;
+    pub fn onecat_comm_all_reduce_dma_fp16(
+        comm: OnecatComm,
+        send_buf: *const c_void,
+        recv_buf: *mut c_void,
+        count: usize,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
     pub fn onecat_comm_broadcast(
         comm: OnecatComm,
         buf: *mut c_void,
@@ -6479,6 +6486,26 @@ unsafe extern "C" {
     pub fn onecat_gemm_nvfp4(
         sess: OnecatSession,
         desc: *const OnecatGemmNvfp4Desc,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
+    pub fn onecat_nvfp4_dequant_kn_fp16(
+        weight_codes: *const c_void,
+        weight_scales: *const c_void,
+        out_kn_fp16: *mut c_void,
+        n: i32,
+        k: i32,
+        layout: OnecatQuantLayout,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
+    pub fn onecat_nvfp4_gemm_predequant_kn_fp16(
+        sess: OnecatSession,
+        a_fp16: *const c_void,
+        w_kn_fp16: *const c_void,
+        c_fp16: *mut c_void,
+        m: i32,
+        n: i32,
+        k: i32,
+        global_scale_host: f32,
         stream: OnecatStream,
     ) -> OnecatStatus;
     pub fn onecat_repack_nvfp4_to_qpn2(

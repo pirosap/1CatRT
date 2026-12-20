@@ -194,6 +194,26 @@ pub fn all_reduce(
 }
 
 #[inline]
+pub fn all_reduce_dma_fp16(
+    comm: &Comm,
+    send_buf: DevicePtr,
+    recv_buf: DeviceMutPtr,
+    count: usize,
+    stream: OnecatStream,
+) -> Result<()> {
+    check(unsafe {
+        ffi::onecat_comm_all_reduce_dma_fp16(
+            comm.raw(),
+            send_buf.as_ptr(),
+            recv_buf.as_mut_ptr(),
+            count,
+            stream,
+        )
+    })?;
+    Ok(())
+}
+
+#[inline]
 pub fn broadcast(
     comm: &Comm,
     buf: DeviceMutPtr,

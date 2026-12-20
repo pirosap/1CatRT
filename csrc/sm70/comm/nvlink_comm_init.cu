@@ -1304,6 +1304,14 @@ OnecatStatus onecat_comm_create_local_p2p(const OnecatSession* sessions,
       ONECAT_CUDA_CHECK(cudaEventCreateWithFlags(&group->fallback_done_ev[s][r],
                                                  cudaEventDisableTiming));
     }
+    for (int s = 0; s < 4; ++s) {
+      ONECAT_CUDA_CHECK(cudaEventCreateWithFlags(&group->dma_ready_ev[s][r],
+                                                 cudaEventDisableTiming));
+      ONECAT_CUDA_CHECK(cudaEventCreateWithFlags(&group->dma_rs_ev[s][r],
+                                                 cudaEventDisableTiming));
+      ONECAT_CUDA_CHECK(cudaEventCreateWithFlags(&group->dma_ag_ev[s][r],
+                                                 cudaEventDisableTiming));
+    }
     ONECAT_CUDA_CHECK(cudaMalloc(&group->local_gen[r], sizeof(uint32_t)));
     ONECAT_CUDA_CHECK(cudaMemset(group->local_gen[r], 0, sizeof(uint32_t)));
     ONECAT_CUDA_CHECK(cudaMalloc(&group->done_counter[r], sizeof(uint32_t)));

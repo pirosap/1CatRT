@@ -44,6 +44,13 @@ OnecatStatus onecat_comm_all_reduce(OnecatComm comm, const void* send_buf,
                                     void* recv_buf, size_t count,
                                     OnecatDtype dtype, OnecatStream stream);
 
+// Hardware Copy-Engine DMA TP2 RS+AG AllReduce (FP16, 0-SM PCIe transfer for
+// compute/comm overlap on verified direct PCIe P2P).
+OnecatStatus onecat_comm_all_reduce_dma_fp16(OnecatComm comm,
+                                             const void* send_buf,
+                                             void* recv_buf, size_t count,
+                                             OnecatStream stream);
+
 // Broadcast raw bytes from `root_rank` across peers (used by .1cw weight loader
 // for 100+ GB/s NVLink shared-weight replication).
 OnecatStatus onecat_comm_broadcast(OnecatComm comm, void* buf, size_t nbytes,

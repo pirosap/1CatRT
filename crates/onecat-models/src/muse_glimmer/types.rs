@@ -4,7 +4,7 @@
 // Zero unsafe. Zero production `.unwrap()/.expect()`.
 
 use anyhow::Result;
-use onecat_ops::{DeviceBuffer, DevicePtr, OnecatStream, Session};
+use onecat_ops::{DeviceBuffer, DevicePtr, Event, OnecatStream, Session};
 use onecat_weights::{MuseGlimmerPackMeta, WeightArena};
 
 use crate::LinearWeight;
@@ -113,6 +113,10 @@ pub(super) struct MuseGlimmerScratch {
     pub(super) d_ones_f32: DeviceBuffer,
     pub(super) d_lm_scaled: DeviceBuffer,
     pub(super) d_workspace: DeviceBuffer,
+    pub(super) ev_gemm_o: [Event; 4],
+    pub(super) ev_ar_o: [Event; 4],
+    pub(super) ev_gemm_m: [Event; 4],
+    pub(super) ev_ar_m: [Event; 4],
 }
 
 impl MuseGlimmerScratch {
@@ -152,6 +156,30 @@ impl MuseGlimmerScratch {
             d_ones_f32,
             d_lm_scaled: sess.alloc_buffer(max_logit_rows.max(1) * h * 2)?,
             d_workspace: sess.alloc_buffer(workspace_bytes.max(64 * 1024 * 1024))?,
+            ev_gemm_o: [
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+            ],
+            ev_ar_o: [
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+            ],
+            ev_gemm_m: [
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+            ],
+            ev_ar_m: [
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+                Event::new(sess, false)?,
+            ],
         })
     }
 }

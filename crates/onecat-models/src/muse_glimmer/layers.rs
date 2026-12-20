@@ -16,12 +16,14 @@ use std::ptr;
 use anyhow::{Result, bail};
 use onecat_ops::attention as ops_attention;
 use onecat_ops::comm as ops_comm;
+use onecat_ops::linear as ops_linear;
+use onecat_ops::mem as ops_mem;
 use onecat_ops::norm_hc as ops_norm;
 use onecat_ops::tensor as ops_tensor;
 use onecat_ops::{
     Comm, DeviceBuffer, DeviceMutPtr, DevicePtr, DirectPushMailbox, OnecatCommSandwichNormDesc,
-    OnecatDtype, OnecatPagedAttnDesc, OnecatQkNormRopeKvDesc, OnecatRmsNormDesc,
-    OnecatSplit4WayDesc, OnecatStream, Session,
+    OnecatDtype, OnecatPagedAttnDesc, OnecatQkNormRopeKvDesc, OnecatQuantLayout,
+    OnecatRmsNormDesc, OnecatSplit4WayDesc, OnecatStream, Session,
 };
 
 use crate::LinearWeight;
@@ -119,24 +121,33 @@ pub(super) fn forward_backbone(
     let num_layers = sh.layers.len();
     let in_k16_range = (9..=40).contains(&num_tokens);
     let mut hidden_k16_valid = false;
+    let use_pipelined_prefill = sh.tp_size == 2
+        && num_tokens >= 1024
+        && dp.is_some()
+        && comm.is_some()
+        && can_pipeline_prefill(sh, ws_bytes);
+    let mut qkvg_precomputed = false;
     for (i, l) in sh.layers.iter().enumerate() {
         if i > 0 && pacer.before_layer(i)? {
             return Ok(false);
         }
 
-        // 2a. Q / Gate / K / V projection (4-way fused EX on M <= 512, exact fallback otherwise).
-        project_qkvg(
-            sess,
-            l,
-            sc,
-            hidden_k16_valid,
-            num_tokens,
-            q_dim,
-            kv_dim,
-            ws_ptr,
-            ws_bytes,
-            stream,
-        )?;
+        // 2a. Q / Gate / K / V projection (skip if precomputed during previous layer's DMA tail).
+        if !qkvg_precomputed {
+            project_qkvg(
+                sess,
+                l,
+                sc,
+                hidden_k16_valid,
+                num_tokens,
+                q_dim,
+                kv_dim,
+                ws_ptr,
+                ws_bytes,
+                stream,
+            )?;
+        }
+        qkvg_precomputed = false;
 
         // 2b. Weightless QK-Norm + optional RoPE (iRoPE: SWA uses RoPE, global is NoPE) + KV write.
         let (arena, slot_mapping, block_table) = if l.in_swa_ring {
@@ -209,6 +220,54 @@ pub(super) fn forward_backbone(
             DevicePtr::from_buf(&sc.d_gate),
             stream,
         )?;
+
+        if use_pipelined_prefill {
+            let comm_ref = require_comm(comm, "MuseGlimmer pipelined prefill")?;
+            let (next_norm, next_gemma, next_qkvg) = if i + 1 < num_layers {
+                (
+                    sh.layers[i + 1].input_layernorm,
+                    true,
+                    Some(&sh.layers[i + 1].qkvg_proj),
+                )
+            } else {
+                (sh.final_norm, false, None)
+            };
+            let cvec_dir = cvec.and_then(|cv| cv.dir_for_layer(i));
+            let cvec_scale = cvec.map_or(0.0, GpuControlVector::scale);
+            qkvg_precomputed = forward_layer_tail_pipelined_prefill(
+                sess,
+                comm_ref,
+                l,
+                sc,
+                next_norm,
+                next_gemma,
+                next_qkvg,
+                cvec_dir,
+                cvec_scale,
+                num_tokens,
+                h,
+                sh.inter_local,
+                q_dim,
+                kv_dim,
+                pre_eps,
+                post_eps,
+                stream,
+            )?;
+            hidden_k16_valid = false;
+            if let (Some(df_sh), Some(taps)) = (df_shared, df_aux_taps) {
+                df_sh.capture_target_hidden_into(
+                    i,
+                    &sc.d_residual,
+                    taps,
+                    num_tokens,
+                    false,
+                    comm,
+                    stream,
+                )?;
+            }
+            pacer.after_layer(i, stream)?;
+            continue;
+        }
 
         // 2d. `o_proj` (DirectPush when eligible) -> post-attn norm (1e-8) -> res add -> pre-FFN norm.
         let did_attn_dp = forward_row_parallel_dp(
@@ -674,4 +733,277 @@ fn rms_norm_inplace_or_copy(
         },
         stream,
     )
+}
+
+
+#[inline]
+fn nvfp4_qpn2_parts(w: &LinearWeight) -> Option<(DevicePtr, DevicePtr, f32, OnecatQuantLayout, i32, i32)> {
+    match *w {
+        LinearWeight::Nvfp4 {
+            codes,
+            scales,
+            global_scale,
+            layout,
+            n,
+            k,
+        } if matches!(
+            layout,
+            OnecatQuantLayout::ONECAT_LAYOUT_NVFP4_QPN2
+                | OnecatQuantLayout::ONECAT_LAYOUT_NVFP4_TURBOMIND
+        ) && (n % 32) == 0
+            && (k % 16) == 0 =>
+        {
+            Some((codes, scales, global_scale, layout, n, k))
+        }
+        _ => None,
+    }
+}
+
+fn can_pipeline_prefill(sh: &MuseGlimmerShared, ws_bytes: usize) -> bool {
+    let h = sh.hidden_size as usize;
+    let il = sh.inter_local as usize;
+    let w_gu_bytes = (2 * il * h * 2).next_multiple_of(256);
+    let w_dn_bytes = (h * il * 2).next_multiple_of(256);
+    if ws_bytes < w_gu_bytes + w_dn_bytes {
+        return false;
+    }
+    sh.layers.iter().all(|l| {
+        nvfp4_qpn2_parts(&l.qkvg_proj).is_some()
+            && nvfp4_qpn2_parts(&l.o_proj).is_some()
+            && nvfp4_qpn2_parts(&l.mlp_gate_up_proj).is_some()
+            && nvfp4_qpn2_parts(&l.mlp_down_proj).is_some()
+    })
+}
+
+/// 4-micro-chunk Compute / Hardware-DMA PCIe-Gen3x8 AllReduce pipeline for TP=2 NVFP4 prefill.
+/// Overlaps 7 of 8 micro-chunk AllReduces behind cuBLASLt TensorCore GEMMs (0 SMs on DMA)
+/// and dequantizes each weight matrix strictly once per layer. Bit-exact FP16 output.
+#[allow(clippy::too_many_arguments)]
+fn forward_layer_tail_pipelined_prefill(
+    sess: &Session,
+    comm: &Comm,
+    l: &MuseGlimmerLayerWeights,
+    sc: &MuseGlimmerScratch,
+    next_norm: DevicePtr,
+    next_gemma: bool,
+    next_qkvg: Option<&LinearWeight>,
+    cvec_dir: Option<DevicePtr>,
+    cvec_scale: f32,
+    num_tokens: i32,
+    h: i32,
+    inter_local: i32,
+    q_dim: i32,
+    kv_dim: i32,
+    pre_eps: f32,
+    post_eps: f32,
+    compute_stream: OnecatStream,
+) -> Result<bool> {
+    let comm_stream = sess.copy_stream();
+    let base_m = (num_tokens / 4) & !15;
+    let chunks: [(i32, i32); 4] = [
+        (0, base_m),
+        (base_m, base_m),
+        (2 * base_m, base_m),
+        (3 * base_m, num_tokens - 3 * base_m),
+    ];
+
+    let (o_c, o_s, o_gs, o_lay, o_n, o_k) = nvfp4_qpn2_parts(&l.o_proj)
+        .ok_or_else(|| anyhow::anyhow!("pipelined prefill: o_proj not QPN2 NVFP4"))?;
+    let (gu_c, gu_s, gu_gs, gu_lay, gu_n, gu_k) = nvfp4_qpn2_parts(&l.mlp_gate_up_proj)
+        .ok_or_else(|| anyhow::anyhow!("pipelined prefill: mlp_gate_up not QPN2 NVFP4"))?;
+    let (dn_c, dn_s, dn_gs, dn_lay, dn_n, dn_k) = nvfp4_qpn2_parts(&l.mlp_down_proj)
+        .ok_or_else(|| anyhow::anyhow!("pipelined prefill: mlp_down not QPN2 NVFP4"))?;
+
+    let w_gu_bytes = ((gu_n as usize) * (gu_k as usize) * 2).next_multiple_of(256);
+    let h_usize = h as usize;
+    let qd_usize = q_dim as usize;
+    let kvd_usize = kv_dim as usize;
+
+    // Phase A: Dequant o_proj once -> 4 micro-chunk GEMMs -> immediate DMA AllReduce on comm_stream.
+    let w_o_mut = DeviceMutPtr::from_buf(&sc.d_workspace);
+    let w_o_ptr = DevicePtr::from_buf(&sc.d_workspace);
+    ops_linear::nvfp4_dequant_kn_fp16(o_c, o_s, w_o_mut, o_n, o_k, o_lay, compute_stream)?;
+    for (c, &(off, m_c)) in chunks.iter().enumerate() {
+        let off_u = off as usize;
+        let a_in = DevicePtr::from_buf_offset(&sc.d_attn_out, off_u * qd_usize * 2);
+        let h_out = DeviceMutPtr::from_buf_offset(&sc.d_hidden, off_u * h_usize * 2);
+        let h_in = DevicePtr::from_buf_offset(&sc.d_hidden, off_u * h_usize * 2);
+        ops_linear::nvfp4_gemm_predequant_kn_fp16(
+            sess,
+            a_in,
+            w_o_ptr,
+            h_out,
+            m_c,
+            o_n,
+            o_k,
+            o_gs,
+            compute_stream,
+        )?;
+        sc.ev_gemm_o[c].record(compute_stream)?;
+        ops_mem::stream_wait_event(comm_stream, &sc.ev_gemm_o[c])?;
+        ops_comm::all_reduce_dma_fp16(comm, h_in, h_out, (m_c as usize) * h_usize, comm_stream)?;
+        sc.ev_ar_o[c].record(comm_stream)?;
+    }
+
+    // Hide MLP weight dequantization (gate_up + down) inside DMA_AR(o_proj[0]) flight!
+    let w_gu_mut = DeviceMutPtr::from_buf(&sc.d_workspace);
+    let w_gu_ptr = DevicePtr::from_buf(&sc.d_workspace);
+    let w_dn_mut = DeviceMutPtr::from_buf_offset(&sc.d_workspace, w_gu_bytes);
+    let w_dn_ptr = DevicePtr::from_buf_offset(&sc.d_workspace, w_gu_bytes);
+    ops_linear::nvfp4_dequant_kn_fp16(gu_c, gu_s, w_gu_mut, gu_n, gu_k, gu_lay, compute_stream)?;
+    ops_linear::nvfp4_dequant_kn_fp16(dn_c, dn_s, w_dn_mut, dn_n, dn_k, dn_lay, compute_stream)?;
+
+    // Phase B: 4 micro-chunk MLPs (overlapping DMA_AR(o[1..3]) and DMA_AR(m[0..2])).
+    let gu_scratch_mut = DeviceMutPtr::from_buf(&sc.d_gate_up);
+    let gu_scratch_ptr = DevicePtr::from_buf(&sc.d_gate_up);
+    let mid_scratch_mut = DeviceMutPtr::from_buf(&sc.d_mlp_mid);
+    let mid_scratch_ptr = DevicePtr::from_buf(&sc.d_mlp_mid);
+    for (c, &(off, m_c)) in chunks.iter().enumerate() {
+        let off_u = off as usize;
+        let h_ptr = DevicePtr::from_buf_offset(&sc.d_hidden, off_u * h_usize * 2);
+        let h_mut = DeviceMutPtr::from_buf_offset(&sc.d_hidden, off_u * h_usize * 2);
+        let r_mut = DeviceMutPtr::from_buf_offset(&sc.d_residual, off_u * h_usize * 2);
+
+        ops_mem::stream_wait_event(compute_stream, &sc.ev_ar_o[c])?;
+        rms_norm_inplace_or_copy(
+            h_ptr,
+            l.post_attention_layernorm.as_ptr(),
+            h_mut,
+            m_c,
+            h,
+            post_eps,
+            true,
+            compute_stream,
+        )?;
+        ops_norm::fused_add_rms_norm_fp16(
+            &OnecatRmsNormDesc {
+                hidden_inout: h_mut.as_mut_ptr(),
+                residual_inout: r_mut.as_mut_ptr(),
+                weight: l.pre_feedforward_layernorm.as_ptr(),
+                num_tokens: m_c,
+                hidden_size: h,
+                eps: pre_eps,
+                gemma_style: true,
+                ..Default::default()
+            },
+            compute_stream,
+        )?;
+        ops_linear::nvfp4_gemm_predequant_kn_fp16(
+            sess,
+            h_ptr,
+            w_gu_ptr,
+            gu_scratch_mut,
+            m_c,
+            gu_n,
+            gu_k,
+            gu_gs,
+            compute_stream,
+        )?;
+        ops_norm::silu_and_mul_fp16(
+            gu_scratch_ptr,
+            mid_scratch_mut,
+            m_c,
+            inter_local,
+            0.0,
+            compute_stream,
+        )?;
+        ops_linear::nvfp4_gemm_predequant_kn_fp16(
+            sess,
+            mid_scratch_ptr,
+            w_dn_ptr,
+            h_mut,
+            m_c,
+            dn_n,
+            dn_k,
+            dn_gs,
+            compute_stream,
+        )?;
+        sc.ev_gemm_m[c].record(compute_stream)?;
+        ops_mem::stream_wait_event(comm_stream, &sc.ev_gemm_m[c])?;
+        ops_comm::all_reduce_dma_fp16(comm, h_ptr, h_mut, (m_c as usize) * h_usize, comm_stream)?;
+        sc.ev_ar_m[c].record(comm_stream)?;
+    }
+
+    // Phase C: Post-FFN norm + cvec + next layer's qkvg_proj overlapped behind DMA_AR(m[3]).
+    let next_qkvg_parts = next_qkvg.and_then(nvfp4_qpn2_parts);
+    if let Some((qc, qs, _, qlay, qn, qk)) = next_qkvg_parts {
+        ops_linear::nvfp4_dequant_kn_fp16(qc, qs, w_gu_mut, qn, qk, qlay, compute_stream)?;
+    }
+    for (c, &(off, m_c)) in chunks.iter().enumerate() {
+        let off_u = off as usize;
+        let h_ptr = DevicePtr::from_buf_offset(&sc.d_hidden, off_u * h_usize * 2);
+        let h_mut = DeviceMutPtr::from_buf_offset(&sc.d_hidden, off_u * h_usize * 2);
+        let r_mut = DeviceMutPtr::from_buf_offset(&sc.d_residual, off_u * h_usize * 2);
+
+        ops_mem::stream_wait_event(compute_stream, &sc.ev_ar_m[c])?;
+        rms_norm_inplace_or_copy(
+            h_ptr,
+            l.post_feedforward_layernorm.as_ptr(),
+            h_mut,
+            m_c,
+            h,
+            post_eps,
+            true,
+            compute_stream,
+        )?;
+        ops_norm::fused_add_rms_norm_fp16(
+            &OnecatRmsNormDesc {
+                hidden_inout: h_mut.as_mut_ptr(),
+                residual_inout: r_mut.as_mut_ptr(),
+                weight: next_norm.as_ptr(),
+                num_tokens: m_c,
+                hidden_size: h,
+                eps: pre_eps,
+                gemma_style: next_gemma,
+                ..Default::default()
+            },
+            compute_stream,
+        )?;
+        if let Some(dir_ptr) = cvec_dir {
+            ops_norm::cvec_project_rms_norm_fp16(
+                r_mut,
+                dir_ptr,
+                next_norm,
+                h_mut,
+                m_c,
+                h,
+                cvec_scale,
+                pre_eps,
+                next_gemma,
+                compute_stream,
+            )?;
+        }
+        if let Some((_, _, qgs, _, qn, qk)) = next_qkvg_parts {
+            ops_linear::nvfp4_gemm_predequant_kn_fp16(
+                sess,
+                h_ptr,
+                w_gu_ptr,
+                gu_scratch_mut,
+                m_c,
+                qn,
+                qk,
+                qgs,
+                compute_stream,
+            )?;
+            ops_tensor::split_4way_fp16(
+                &OnecatSplit4WayDesc {
+                    src: gu_scratch_ptr.as_ptr(),
+                    out0: DeviceMutPtr::from_buf_offset(&sc.d_q, off_u * qd_usize * 2).as_mut_ptr(),
+                    out1: DeviceMutPtr::from_buf_offset(&sc.d_gate, off_u * qd_usize * 2)
+                        .as_mut_ptr(),
+                    out2: DeviceMutPtr::from_buf_offset(&sc.d_k, off_u * kvd_usize * 2)
+                        .as_mut_ptr(),
+                    out3: DeviceMutPtr::from_buf_offset(&sc.d_v, off_u * kvd_usize * 2)
+                        .as_mut_ptr(),
+                    num_tokens: m_c,
+                    d0: q_dim,
+                    d1: q_dim,
+                    d2: kv_dim,
+                    d3: kv_dim,
+                },
+                compute_stream,
+            )?;
+        }
+    }
+    Ok(next_qkvg_parts.is_some())
 }

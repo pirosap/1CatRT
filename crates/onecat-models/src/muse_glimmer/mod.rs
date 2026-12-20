@@ -180,7 +180,7 @@ impl MuseGlimmerRank {
             .max(max_spec_toks)
             .max(256);
         let max_logit_rows = max_batch.max(max_spec_toks).max(64);
-        let workspace_bytes = 256 * 1024 * 1024;
+        let workspace_bytes = 400 * 1024 * 1024;
 
         let mut lm_head = UnifiedLmHead::new(
             sess,

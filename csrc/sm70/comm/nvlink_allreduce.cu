@@ -1386,3 +1386,99 @@ void preload_comm_allreduce_module(int world_size) {
 }
 
 }  // namespace onecat::comm
+
+
+__global__ __launch_bounds__(256, 4) void dma_reduce_pair_fp16_kernel(
+    const uint4* __restrict__ a, const uint4* __restrict__ b,
+    uint4* __restrict__ out, size_t n_u4) {
+  const size_t i = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n_u4) return;
+  const uint4 va = a[i];
+  const uint4 vb = b[i];
+  out[i] = onecat::comm::ll_ar_sum2<true>(va, vb);
+}
+
+extern "C" OnecatStatus onecat_comm_all_reduce_dma_fp16(
+    OnecatComm comm, const void* send_buf, void* recv_buf, size_t count,
+    OnecatStream stream) {
+  if (!comm || (!send_buf && count > 0) || (!recv_buf && count > 0)) {
+    onecat::detail::set_last_error("onecat_comm_all_reduce_dma_fp16: invalid arg");
+    return ONECAT_ERR_INVALID_ARG;
+  }
+  if (count == 0) {
+    return ONECAT_OK;
+  }
+  if (comm->backend != onecat::comm::CommBackend::LOCAL_P2P ||
+      !comm->p2p_group || !comm->p2p_group->all_p2p ||
+      comm->p2p_group->world_size != 2 || (count & 15u) != 0u ||
+      (((reinterpret_cast<uintptr_t>(send_buf) |
+         reinterpret_cast<uintptr_t>(recv_buf)) & 15u) != 0u)) {
+    return ONECAT_ERR_UNSUPPORTED;
+  }
+
+  auto& g = *comm->p2p_group;
+  const int self = comm->rank;
+  const int peer = self ^ 1;
+  const int self_dev = comm->device_id;
+  const int peer_dev = g.device_ids[peer];
+  onecat::detail::ScopedDevice sd(self_dev);
+  ONECAT_CUDA_CHECK(sd.err);
+  cudaStream_t cu_stream = onecat::detail::unwrap_stream(stream);
+
+  // Split into sub-chunks whose half-slice fits in 16 MiB stage_in.
+  const size_t max_chunk_elems = (onecat::comm::kStageSlotBytes / sizeof(__half)) * 2u;
+  const auto* sb_base = static_cast<const __half*>(send_buf);
+  auto* rb_base = static_cast<__half*>(recv_buf);
+
+  for (size_t off = 0; off < count; off += max_chunk_elems) {
+    const size_t cur = std::min<size_t>(max_chunk_elems, count - off);
+    const size_t half_elems = cur >> 1;  // divisible by 8 (16B aligned) since cur % 16 == 0
+    const size_t half_bytes = half_elems * sizeof(__half);
+    const size_t half_u4 = half_elems >> 3;
+
+    const uint64_t gen = g.dma_barrier.arrive_and_wait(2);
+    const int ev_slot = static_cast<int>(gen & 3u);
+    const int st_slot = static_cast<int>(gen & 1u);
+
+    g.dma_recv_ptrs[ev_slot][self] = rb_base + off;
+    ONECAT_CUDA_CHECK(cudaEventRecord(g.dma_ready_ev[ev_slot][self], cu_stream));
+    (void)g.dma_barrier.arrive_and_wait(2);
+
+    auto* peer_rb = static_cast<__half*>(g.dma_recv_ptrs[ev_slot][peer]);
+    const __half* my_send = sb_base + off;
+    __half* my_recv = rb_base + off;
+    const size_t self_slice_off = (self == 0) ? 0u : half_elems;
+    const size_t peer_slice_off = (peer == 0) ? 0u : half_elems;
+
+    // 1. Full-duplex posted DMA push of peer's slice into peer's stage_in (0 SMs).
+    ONECAT_CUDA_CHECK(cudaMemcpyPeerAsync(
+        g.stage_in[st_slot][peer], peer_dev,
+        my_send + peer_slice_off, self_dev,
+        half_bytes, cu_stream));
+    ONECAT_CUDA_CHECK(cudaEventRecord(g.dma_rs_ev[ev_slot][self], cu_stream));
+    (void)g.dma_barrier.arrive_and_wait(2);
+
+    // 2. Wait for peer's push into our stage_in, then local HBM2 FP16 sum.
+    ONECAT_CUDA_CHECK(cudaStreamWaitEvent(cu_stream, g.dma_rs_ev[ev_slot][peer], 0));
+    const unsigned blocks = static_cast<unsigned>((half_u4 + 255u) / 256u);
+    dma_reduce_pair_fp16_kernel<<<blocks, 256, 0, cu_stream>>>(
+        reinterpret_cast<const uint4*>(my_send + self_slice_off),
+        reinterpret_cast<const uint4*>(g.stage_in[st_slot][self]),
+        reinterpret_cast<uint4*>(my_recv + self_slice_off),
+        half_u4);
+    ONECAT_CUDA_CHECK(cudaGetLastError());
+
+    // 3. Full-duplex posted DMA push of reduced slice directly into peer's recv_buf (0 SMs).
+    ONECAT_CUDA_CHECK(cudaStreamWaitEvent(cu_stream, g.dma_ready_ev[ev_slot][peer], 0));
+    ONECAT_CUDA_CHECK(cudaMemcpyPeerAsync(
+        peer_rb + self_slice_off, peer_dev,
+        my_recv + self_slice_off, self_dev,
+        half_bytes, cu_stream));
+    ONECAT_CUDA_CHECK(cudaEventRecord(g.dma_ag_ev[ev_slot][self], cu_stream));
+    (void)g.dma_barrier.arrive_and_wait(2);
+
+    // 4. Ensure peer's AG push into our recv_buf completed before returning.
+    ONECAT_CUDA_CHECK(cudaStreamWaitEvent(cu_stream, g.dma_ag_ev[ev_slot][peer], 0));
+  }
+  return ONECAT_OK;
+}

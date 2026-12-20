@@ -1201,3 +1201,51 @@ extern "C" OnecatStatus onecat_gemm_nvfp4(OnecatSession sess,
 
   return ONECAT_OK;
 }
+
+
+extern "C" OnecatStatus onecat_nvfp4_dequant_kn_fp16(
+    const void* weight_codes, const void* weight_scales, void* out_kn_fp16,
+    int32_t n, int32_t k, OnecatQuantLayout layout, OnecatStream stream) {
+  if (!weight_codes || !weight_scales || !out_kn_fp16 || n <= 0 || k <= 0) {
+    onecat::detail::set_last_error("onecat_nvfp4_dequant_kn_fp16: invalid arg");
+    return ONECAT_ERR_INVALID_ARG;
+  }
+  if ((layout != ONECAT_LAYOUT_NVFP4_QPN2 &&
+       layout != ONECAT_LAYOUT_NVFP4_TURBOMIND) ||
+      (n % 32) != 0 || (k % 16) != 0) {
+    return ONECAT_ERR_UNSUPPORTED;
+  }
+  const cudaStream_t cu_stream = onecat::detail::unwrap_stream(stream);
+  return launch_dequant_nvfp4_kn_slice(weight_codes, weight_scales,
+                                       static_cast<half*>(out_kn_fp16),
+                                       0, n, 0, n, k, layout, cu_stream);
+}
+
+extern "C" OnecatStatus onecat_nvfp4_gemm_predequant_kn_fp16(
+    OnecatSession sess, const void* a_fp16, const void* w_kn_fp16,
+    void* c_fp16, int32_t m, int32_t n, int32_t k, float global_scale_host,
+    OnecatStream stream) {
+  if (!sess || !a_fp16 || !w_kn_fp16 || !c_fp16 || m < 0 || n <= 0 || k <= 0) {
+    onecat::detail::set_last_error(
+        "onecat_nvfp4_gemm_predequant_kn_fp16: invalid arg");
+    return ONECAT_ERR_INVALID_ARG;
+  }
+  if (m == 0) {
+    return ONECAT_OK;
+  }
+  const int target_dev = onecat::sm70::resolve_device(sess, stream);
+  onecat::detail::ScopedDevice dev_guard(target_dev);
+  if (dev_guard.err != cudaSuccess) {
+    return onecat::detail::check_cuda(dev_guard.err, "nvfp4_predequant_gemm");
+  }
+  int dev_id = target_dev;
+  if (dev_id < 0) {
+    cudaGetDevice(&dev_id);
+  }
+  const cudaStream_t cu_stream = onecat::detail::unwrap_stream(stream);
+  const float alpha_nn = global_scale_host * 128.0f;
+  return cublaslt_nn_f16_f32acc(
+      sess, dev_id, n, m, k, alpha_nn, static_cast<const half*>(w_kn_fp16), n,
+      static_cast<const half*>(a_fp16), k, static_cast<half*>(c_fp16), n,
+      cu_stream);
+}

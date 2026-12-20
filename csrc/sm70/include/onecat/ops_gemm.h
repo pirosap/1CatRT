@@ -57,6 +57,21 @@ OnecatStatus onecat_gemm_nvfp4(OnecatSession sess,
                                const OnecatGemmNvfp4Desc* desc,
                                OnecatStream stream);
 
+// Dequantizes an NVFP4 QPN2/TurboMind weight matrix [N, K] once into transposed
+// FP16 [K, N] for repeated micro-chunk cuBLASLt prefill GEMMs.
+OnecatStatus onecat_nvfp4_dequant_kn_fp16(const void* weight_codes,
+                                          const void* weight_scales,
+                                          void* out_kn_fp16, int32_t n,
+                                          int32_t k, OnecatQuantLayout layout,
+                                          OnecatStream stream);
+
+// Executes FP16 cuBLASLt(OP_N, OP_N, FP32-accum) on a pre-dequantized [K, N]
+// NVFP4 weight buffer with exact `global_scale_host * 128.0f` scaling.
+OnecatStatus onecat_nvfp4_gemm_predequant_kn_fp16(
+    OnecatSession sess, const void* a_fp16, const void* w_kn_fp16,
+    void* c_fp16, int32_t m, int32_t n, int32_t k, float global_scale_host,
+    OnecatStream stream);
+
 // Offline/load-time NVFP4 layout repacker (Raw [N, K/2] + [N, K/16] -> SM70
 // QPN2). Signature preserved for direct onecat-weights loader call site.
 OnecatStatus onecat_repack_nvfp4_to_qpn2(OnecatSession sess,

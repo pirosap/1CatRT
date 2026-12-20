@@ -53,6 +53,59 @@ pub fn gemm_nvfp4(sess: &Session, desc: &OnecatGemmNvfp4Desc, stream: OnecatStre
 }
 
 #[inline]
+pub fn nvfp4_dequant_kn_fp16(
+    weight_codes: DevicePtr,
+    weight_scales: DevicePtr,
+    out_kn_fp16: DeviceMutPtr,
+    n: i32,
+    k: i32,
+    layout: ffi::OnecatQuantLayout,
+    stream: OnecatStream,
+) -> Result<()> {
+    check(unsafe {
+        ffi::onecat_nvfp4_dequant_kn_fp16(
+            weight_codes.as_ptr(),
+            weight_scales.as_ptr(),
+            out_kn_fp16.as_mut_ptr(),
+            n,
+            k,
+            layout,
+            stream,
+        )
+    })?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn nvfp4_gemm_predequant_kn_fp16(
+    sess: &Session,
+    a_fp16: DevicePtr,
+    w_kn_fp16: DevicePtr,
+    c_fp16: DeviceMutPtr,
+    m: i32,
+    n: i32,
+    k: i32,
+    global_scale_host: f32,
+    stream: OnecatStream,
+) -> Result<()> {
+    check(unsafe {
+        ffi::onecat_nvfp4_gemm_predequant_kn_fp16(
+            sess.raw(),
+            a_fp16.as_ptr(),
+            w_kn_fp16.as_ptr(),
+            c_fp16.as_mut_ptr(),
+            m,
+            n,
+            k,
+            global_scale_host,
+            stream,
+        )
+    })?;
+    Ok(())
+}
+
+#[inline]
 pub fn gemm_fp8(sess: &Session, desc: &OnecatGemmFp8Desc, stream: OnecatStream) -> Result<()> {
     check(unsafe { ffi::onecat_gemm_fp8(sess.raw(), desc, stream) })?;
     Ok(())
