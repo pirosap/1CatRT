@@ -41,6 +41,51 @@
 
 [Quick start](#quick-start) · [Hardware demos](#hardware-demos) · [Architecture](#architecture) · [GPU scaling](#gpu-scaling) · [Validation](#validation) · [Join the community](#join-the-community)
 
+## Fork notes
+
+This repository is a **fork** of [1CatAI/1CatRT](https://github.com/1CatAI/1CatRT) (Apache-2.0), maintained under **pirosap**. The public branch `pirosap/glimmer-vision-cvec` starts from official main [`2c1fdd7dd5edd9cb9912ad006eb70be787c5a74b`](https://github.com/1CatAI/1CatRT/commit/2c1fdd7dd5edd9cb9912ad006eb70be787c5a74b) and adds the two modifications below. The `main` branch tracks the official repository unchanged. `LICENSE` and `NOTICE` are kept as-is.
+
+### 1. Muse-Glimmer 1.5 vision support (ported)
+
+Provenance: the three commits `0fce26a834`, `ee3df58ff4` and `f1af75d4ab` of [`kuraneko1/1CatRT`](https://github.com/kuraneko1/1CatRT) branch `feat/muse-glimmer-vision` (branch HEAD [`869d3dfc`](https://github.com/kuraneko1/1CatRT/tree/869d3dfc)), ported onto official main. This adds the image packer, ViT, preprocessing, runtime and serve wiring, and HMMA96 SDPA vision kernels.
+
+Changed areas (21 files): `crates/onecat-models/src/muse_glimmer/` (vision runtime), `crates/onecat-vision/src/` (Muse-Glimmer packer, ViT and preprocessing), `crates/onecat-weights/src/pack_muse_glimmer*.rs`, `crates/onecat-serve/src/` (chat template, vision expansion), `csrc/sm70/kernels/vision/vit_ops.cu` and vision tests.
+
+### 2. Runtime control vector projection (cvec)
+
+Provenance: the refusal direction vector from [alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction) (SHA-256 `9665431790c4797100c66a4c48a0e548ee8cb06e43db078e3841bfbdd9d165fe`; the vector file is **not** bundled with this repository — download it from the link above) and the llama.cpp control-vector specification (`--cvec-mode project`, `h -= s · (h · v) · v`).
+
+Changed areas (21 files): `crates/onecat-cli/` (control-vector CLI flags), `crates/onecat-engine/` (per-rank vector install), `crates/onecat-models/src/blocks/cvec.rs` and `crates/onecat-models/src/muse_glimmer/` (per-layer projection), `crates/onecat-weights/src/cvec.rs` (GGUF control-vector parser), `crates/onecat-ops/`, `crates/onecat-sys/`, `csrc/sm70/kernels/norm_quant/cvec_project.cu` (SM70 kernel) and tests.
+
+### Usage
+
+Weights and the direction vector are **not** bundled. Download them from the official Hugging Face repositories:
+
+- Model: [meta-models/Muse-Glimmer-1.5-30B-NVFP4](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-NVFP4)
+- DFlash2 drafter: [meta-models/Muse-Glimmer-1.5-30B-assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant)
+- Refusal direction vector: [alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction) (SHA-256 above)
+
+Enable the control vector at launch:
+
+```bash
+onecat serve --model "$MODEL" --tp 2 \
+  --dflash2-dir "$DRAFT" \
+  --control-vector /path/to/Muse-Glimmer-1.5-30B-refusal-direction.gguf \
+  --cvec-mode project --control-vector-scale 1.0 --control-vector-layer-range 1 51
+```
+
+### Measured results
+
+Test environment: 2 × Tesla V100 32 GB (TP2), Muse-Glimmer-1.5-30B NVFP4 with the DFlash2 drafter, context 440,128 (2 concurrent streams, INT8 KV). Source reports: `report-llm-glimmer15-1catrt-swap-2026-12-20.md`, `report-llm-1catrt-glimmer-cvec-2026-12-20.md` and `report-llm-1catrt-glimmer-vision-port-2026-12-20.md`.
+
+| Check | Result |
+| --- | --- |
+| Decode (short / 4K / 16K prompts) | **164.6 / 123.0 / 109.1 tok/s** |
+| Coding decode | **181.3 tok/s** |
+| Needle recall at a 300,871-token prompt | **PASS** (correct answer, no OOM) |
+| Refusal probe with cvec enabled | harmful prompts **3/3 answered** (baseline with cvec off: 3/3 refused); harmless prompts 3/3 answered |
+| Vision and tool calling | **PASS** (image recognition and a `get_weather` tool call) |
+
 ## Quick start
 
 On **Ubuntu 22.04 or 24.04 (x86_64)**, install an NVIDIA driver compatible with CUDA 12. The default package includes the CUDA runtime. The installer verifies the archive with SHA-256.
