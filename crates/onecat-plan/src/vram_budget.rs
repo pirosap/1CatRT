@@ -10,6 +10,7 @@ use crate::accel::{OnecwPackProbe, SpecAccelPolicy, probe_onecw_pack};
 use crate::capacity::{VramBudget, extra_mtp_kv_layers};
 use crate::config::{EngineConfig, KvCodecKind};
 use crate::lane::PrefillLanePlan;
+use crate::lane_policy::LanePolicy;
 use crate::mistral5_config::evaluate_mistral5_single;
 use crate::model_config::{ModelConfig, ModelFamily, QuantScheme};
 use crate::qwen4_budget::evaluate_qwen4_single;
@@ -40,50 +41,7 @@ pub(crate) struct CandidateEval {
     pub(crate) prefix_gdn_slots: usize,
 }
 
-/// Pure mirror of `onecat_models::blocks::gdn_slot_map::compute_dynamic_prefix_gdn_slots_with_kv_floor`
-/// so pre-load planning and post-load allocation agree on GDN prefix snapshot capacity.
-pub(crate) fn compute_dynamic_prefix_gdn_slots_plan(
-    enable_prefix_cache: bool,
-    num_gdn_layers: usize,
-    gdn_slot_bytes: u64,
-    free_vram_after_base: u64,
-    max_batch: usize,
-    min_kv_bytes: u64,
-) -> (usize, u64) {
-    if !enable_prefix_cache
-        || num_gdn_layers == 0
-        || gdn_slot_bytes == 0
-        || free_vram_after_base == 0
-    {
-        return (0, 0);
-    }
-    const MIN_BUDGET: u64 = 384 * MIB;
-    const MAX_BUDGET: u64 = 4 * GIB;
-    let kv_safe_cap = free_vram_after_base / 4;
-    let ctx_safe_cap = if min_kv_bytes > 0 {
-        free_vram_after_base.saturating_sub(min_kv_bytes)
-    } else {
-        kv_safe_cap
-    };
-    let hard_cap = kv_safe_cap.min(ctx_safe_cap);
-    let base_budget = (free_vram_after_base / 5)
-        .clamp(MIN_BUDGET, MAX_BUDGET)
-        .min(hard_cap);
-    let max_slots = if free_vram_after_base < TIGHT_POST_BASE_BYTES {
-        max_batch.saturating_mul(2).clamp(8, 256)
-    } else {
-        max_batch.saturating_mul(6).clamp(64, 256)
-    };
-    let base_slots = ((base_budget / gdn_slot_bytes) as usize).min(max_slots);
-    let desired_warm = max_batch.saturating_add(2).min(max_slots);
-    let max_safe_slots = ((hard_cap / gdn_slot_bytes) as usize).min(max_slots);
-    let slots = if base_slots < desired_warm && max_safe_slots > base_slots {
-        desired_warm.min(max_safe_slots)
-    } else {
-        base_slots
-    };
-    (slots, (slots as u64).saturating_mul(gdn_slot_bytes))
-}
+use crate::prefix_budget::compute_dynamic_prefix_gdn_slots_plan;
 
 /// Resolves exact per-rank VRAM budget, Prefill Lane plan, `prefill_chunk`, and (when
 /// `config.max_concurrency == 0`) a VRAM-aware default `max_concurrency`.
@@ -95,8 +53,9 @@ pub(crate) fn resolve_budget_and_concurrency(
     config: &EngineConfig,
     model_cfg: &ModelConfig,
     first_gpu: &DeviceInfo,
-    nvlink_full_mesh: bool,
+    lane_policy: LanePolicy,
     spec_budget: (SpecAccelPolicy, usize),
+    prefix_ratio: f32,
     dcp_size: usize,
     total_vram_bytes: u64,
     free_vram_bytes: u64,
@@ -113,8 +72,9 @@ pub(crate) fn resolve_budget_and_concurrency(
             config,
             model_cfg,
             first_gpu,
-            nvlink_full_mesh,
+            lane_policy,
             spec_budget,
+            prefix_ratio,
             dcp_size,
             total_vram_bytes,
             free_vram_bytes,
@@ -137,8 +97,9 @@ pub(crate) fn resolve_budget_and_concurrency(
         config,
         model_cfg,
         first_gpu,
-        nvlink_full_mesh,
+        lane_policy,
         spec_budget,
+        prefix_ratio,
         dcp_size,
         total_vram_bytes,
         free_vram_bytes,
@@ -173,8 +134,9 @@ pub(crate) fn resolve_budget_and_concurrency(
                 config,
                 model_cfg,
                 first_gpu,
-                nvlink_full_mesh,
+                lane_policy,
                 spec_budget,
+                prefix_ratio,
                 dcp_size,
                 total_vram_bytes,
                 free_vram_bytes,
@@ -241,8 +203,9 @@ fn evaluate_for_concurrency(
     config: &EngineConfig,
     model_cfg: &ModelConfig,
     first_gpu: &DeviceInfo,
-    nvlink_full_mesh: bool,
+    lane_policy: LanePolicy,
     spec_budget: (SpecAccelPolicy, usize),
+    prefix_ratio: f32,
     dcp_size: usize,
     total_vram_bytes: u64,
     free_vram_bytes: u64,
@@ -261,8 +224,9 @@ fn evaluate_for_concurrency(
         &cfg,
         model_cfg,
         first_gpu,
-        nvlink_full_mesh,
+        lane_policy,
         spec_budget,
+        prefix_ratio,
         dcp_size,
         resolved_chunk,
         total_vram_bytes,
@@ -275,8 +239,9 @@ fn evaluate_for_concurrency(
             &cfg,
             model_cfg,
             first_gpu,
-            nvlink_full_mesh,
+            lane_policy,
             spec_budget,
+            prefix_ratio,
             dcp_size,
             next_chunk,
             total_vram_bytes,
@@ -298,8 +263,9 @@ fn evaluate_single(
     config: &EngineConfig,
     model_cfg: &ModelConfig,
     first_gpu: &DeviceInfo,
-    nvlink_full_mesh: bool,
+    lane_policy: LanePolicy,
     spec_budget: (SpecAccelPolicy, usize),
+    prefix_ratio: f32,
     dcp_size: usize,
     prefill_chunk: usize,
     total_vram_bytes: u64,
@@ -311,8 +277,9 @@ fn evaluate_single(
             config,
             model_cfg,
             first_gpu,
-            nvlink_full_mesh,
+            lane_policy,
             spec_budget,
+            prefix_ratio,
             dcp_size,
             prefill_chunk,
             total_vram_bytes,
@@ -321,14 +288,9 @@ fn evaluate_single(
         );
     }
     if model_cfg.family == ModelFamily::Mistral5 {
-        let hw = (
-            first_gpu,
-            nvlink_full_mesh,
-            total_vram_bytes,
-            free_vram_bytes,
-        );
+        let hw = (first_gpu, lane_policy, total_vram_bytes, free_vram_bytes);
         let args = (spec_budget.0, spec_budget.1, dcp_size, prefill_chunk);
-        return evaluate_mistral5_single(config, model_cfg, hw, args, pack_probe);
+        return evaluate_mistral5_single(config, model_cfg, hw, args, pack_probe, prefix_ratio);
     }
     let vram = compute_generic_vram_budget(
         config,
@@ -340,13 +302,11 @@ fn evaluate_single(
         free_vram_bytes,
         pack_probe,
     );
-    let mut lane_cfg = config.clone();
-    lane_cfg.prefill_chunk = prefill_chunk;
-    let prefill_lane = PrefillLanePlan::resolve_for_plan(
-        &lane_cfg,
+    let prefill_lane = lane_policy.resolve(
+        config,
         first_gpu,
         model_cfg,
-        nvlink_full_mesh,
+        prefill_chunk,
         vram.kv_cache_bytes,
     );
     // For Qwen35Dense hybrid models, `Qwen35DenseRank` deducts `prefill_lane` and dynamic prefix
@@ -375,6 +335,7 @@ fn evaluate_single(
             free_after_lane,
             config.max_concurrency,
             min_kv,
+            prefix_ratio,
         );
         let avail_kv = free_after_lane.saturating_sub(prefix_bytes);
         let blks = avail_kv.checked_div(vram.kv_block_bytes).unwrap_or(0) as usize;

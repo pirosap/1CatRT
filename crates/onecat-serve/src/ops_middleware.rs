@@ -36,8 +36,8 @@ static X_API_KEY: HeaderName = HeaderName::from_static("x-api-key");
 pub const DEFAULT_MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 /// Default maximum concurrent in-flight/queued requests before HTTP 429 rejection.
 pub const DEFAULT_MAX_QUEUE_DEPTH: usize = 256;
-/// Default per-request generation timeout (10 minutes).
-pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 600;
+/// Default per-request generation timeout (3000 seconds / 50 minutes, accommodating 700K+ prefills).
+pub const DEFAULT_REQUEST_TIMEOUT_SECS: u64 = 3000;
 /// Default graceful drain timeout on SIGTERM/SIGINT (30 seconds).
 pub const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 30;
 
@@ -145,6 +145,14 @@ impl OpsState {
     pub fn is_engine_alive(&self) -> bool {
         !self.engine_unavailable.load(Ordering::Acquire)
             && self.engine_alive_probe.as_ref().is_none_or(|probe| probe())
+    }
+
+    /// Only the coordinator probe is terminal. A manual admission gate, sleep, or
+    /// queue pressure must never cause an otherwise healthy server to exit.
+    pub(crate) async fn wait_for_engine_exit(&self) {
+        while self.engine_alive_probe.as_ref().is_none_or(|probe| probe()) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     pub fn subscribe_force_shutdown(&self) -> watch::Receiver<bool> {

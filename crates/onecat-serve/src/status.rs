@@ -198,6 +198,7 @@ pub(crate) fn build_kv_status(
         "warm_prefix_limited_by": startup.kv_resident.warm_prefix_limited_by(),
         "utilization": st.kv_util,
         "hicache_l2_blocks": st.hicache_l2_blocks,
+        "hicache_l2_bytes": st.hicache_l2_bytes,
     })
 }
 
@@ -480,7 +481,7 @@ fn acceleration_paths(state: &ServeState, steps: usize) -> (Vec<&'static str>, V
                 } else if plan.nvlink_full_mesh {
                     "nvlink_p2p"
                 } else {
-                    "pcie_host_mapped_ll"
+                    "pcie_ll"
                 },
                 "kernel": plan.kernels.comm,
             },

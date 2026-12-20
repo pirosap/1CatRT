@@ -819,3 +819,9 @@ async fn monitor_html_bypasses_auth_while_hw_probe_requires_key() {
         .unwrap();
     assert_eq!(auth_resp.status(), StatusCode::OK);
 }
+
+#[test]
+fn default_request_timeout_accommodates_long_context_prefill() {
+    assert_eq!(DEFAULT_REQUEST_TIMEOUT_SECS, 3000);
+    assert_eq!(ServeOpsConfig::default().request_timeout_secs, 3000);
+}

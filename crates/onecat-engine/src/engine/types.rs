@@ -84,6 +84,8 @@ pub struct EngineStats {
     pub prefix_state_tiers: Option<HybridCacheTierMetrics>,
     pub prefix_unit_eviction: UnitEvictionStats,
     pub hicache_l2_blocks: usize,
+    /// Per-rank L2 budget in use, including the amortized state charge.
+    pub hicache_l2_bytes: usize,
     pub hicache_hits: u64,
     pub hicache_misses: u64,
     pub hicache_evictions: u64,
@@ -504,6 +506,7 @@ pub(super) struct RankInitReport {
     pub(super) mtp_captured_buckets: Vec<usize>,
     pub(super) mtp_lazy_buckets: Vec<usize>,
     pub(super) captured_spec_ks: Vec<(usize, Vec<usize>)>,
+    pub(super) free_after_capture: u64,
     pub(super) usable_kv_blocks: usize,
     pub(super) usable_gdn_slots: usize,
     pub(super) num_gdn_prefix_slots: usize,
@@ -755,6 +758,7 @@ pub(super) fn update_stats(
     st.prefix_unit_eviction = scheduler.unit_eviction_stats();
     let hm = scheduler.hicache_metrics();
     st.hicache_l2_blocks = hm.l2_blocks_stored;
+    st.hicache_l2_bytes = hm.l2_bytes_used;
     st.hicache_hits = hm.l2_prefetch_hits;
     st.hicache_misses = hm.l2_prefetch_misses;
     st.hicache_evictions = hm.l2_evict_writes;

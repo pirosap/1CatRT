@@ -8,7 +8,7 @@ use onecat_plan::{KvCodecKind, SM70ExecutionPlan};
 use onecat_weights::WeightArena;
 use tracing::info;
 
-use crate::blocks::gdn_pool::compute_dynamic_prefix_gdn_slots_with_kv_floor;
+use crate::blocks::gdn_pool::prefix_slots_with_ratio;
 use crate::blocks::{
     DcpAttentionState, GdnPoolConfig, HybridGdnPool, PagedKvArena, verify_replay_dims_eligible,
 };
@@ -187,6 +187,7 @@ pub(super) struct Qwen4KvBudgetArgs {
     pub mtp_kv_layers: usize,
     pub min_prepack_workspace_bytes: usize,
     pub prefill_lane_reserve_bytes: usize,
+    pub prefix_ratio: f32,
     pub min_kv_tokens_for_ctx: usize,
 }
 
@@ -380,16 +381,16 @@ pub(super) fn compute_qwen4_kv_budget(a: &Qwen4KvBudgetArgs) -> Qwen4KvBudgetRes
     } else {
         0
     };
-    let (prefix_gdn_slots, prefix_gdn_budget_bytes) =
-        compute_dynamic_prefix_gdn_slots_with_kv_floor(
-            a.enable_prefix_cache,
-            a.num_gdn_layers,
-            gdn_conv_slot,
-            gdn_ssm_slot,
-            free_vram_after_base,
-            a.max_batch,
-            min_kv_bytes,
-        );
+    let (prefix_gdn_slots, prefix_gdn_budget_bytes) = prefix_slots_with_ratio(
+        a.enable_prefix_cache,
+        a.num_gdn_layers,
+        gdn_conv_slot,
+        gdn_ssm_slot,
+        free_vram_after_base,
+        a.max_batch,
+        min_kv_bytes,
+        a.prefix_ratio,
+    );
     let gdn_phys_vram_bytes = base_gdn_phys_bytes.saturating_add(prefix_gdn_budget_bytes);
     let avail_kv_bytes = free_vram_after_base.saturating_sub(prefix_gdn_budget_bytes);
     let max_indexable_blocks = (i32::MAX as usize) / a.block_size.max(1) - 1;
@@ -404,6 +405,34 @@ pub(super) fn compute_qwen4_kv_budget(a: &Qwen4KvBudgetArgs) -> Qwen4KvBudgetRes
         avail_kv_bytes,
         total_kv_blocks,
     }
+}
+
+/// Estimates post-KV resident headroom needed outside `compute_qwen4_kv_budget`'s scratch reserve:
+/// optional INT8-QPN8 GDN/attention decode packs (`pack_hc_and_attn_weights`), shared-expert FP16
+/// prepack (`sw_packed`), `SamplerBuffers` / `OverlapRankState` / comm warmup, and a physical
+/// runtime safety margin (768 MiB on `<24 GiB` GPUs for #1930/#1951, 384 MiB on `>=24 GiB` GPUs).
+pub(super) fn post_kv_physical_headroom_bytes(a: &Qwen4KvBudgetArgs) -> usize {
+    let gdn_qkv =
+        2 * a.gdn_k_heads_local * a.gdn_k_head_dim + a.gdn_v_heads_local * a.gdn_v_head_dim;
+    let gdn_v = a.gdn_v_heads_local * a.gdn_v_head_dim;
+    let gdn_m8 = a.num_gdn_layers * ((gdn_qkv + 2 * gdn_v) * a.hidden_size + 128 * 1024);
+    let q_dim = a.local_q_heads * a.head_dim;
+    let kv_dim = a.local_kv_heads * a.head_dim;
+    let idx_dim = if a.has_qsa_indexer {
+        a.qsa_indexer_dim * 2
+    } else {
+        0
+    };
+    let attn_m8 =
+        a.num_kv_layers * ((3 * q_dim + 2 * kv_dim + idx_dim) * a.hidden_size + 128 * 1024);
+    let sw_pack =
+        (a.num_kv_layers + a.num_gdn_layers) * (4 / a.tp_size.max(1)).clamp(1, 4) * 1024 * 1024;
+    let safety = if a.total_vram_bytes > 0 && a.total_vram_bytes < 24 * 1024 * 1024 * 1024 {
+        768 * 1024 * 1024
+    } else {
+        384 * 1024 * 1024
+    };
+    gdn_m8 + attn_m8 + sw_pack + 280 * 1024 * 1024 + safety
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -493,20 +522,8 @@ pub(super) fn alloc_kv_and_gdn_caches(
     } else {
         0
     };
-    let live_usable_cap = onecat_ops::runtime::device_query(sess.device_id())
-        .ok()
-        .map(|info| {
-            let free = info.free_vram_bytes as usize;
-            let driver_headroom = 192 * 1024 * 1024;
-            (arena.manifest.arena_bytes as usize)
-                .saturating_add(free.saturating_sub(driver_headroom))
-        });
-    let effective_usable_vram = match live_usable_cap {
-        Some(cap) => (plan.vram.usable_vram_bytes as usize).min(cap),
-        None => plan.vram.usable_vram_bytes as usize,
-    };
-    let mut budget = compute_qwen4_kv_budget(&Qwen4KvBudgetArgs {
-        usable_vram_bytes: effective_usable_vram,
+    let mut budget_args = Qwen4KvBudgetArgs {
+        usable_vram_bytes: plan.vram.usable_vram_bytes as usize,
         total_vram_bytes: plan.vram.total_vram_bytes as usize,
         nvlink_full_mesh: plan.nvlink_full_mesh,
         arena_bytes: arena.manifest.arena_bytes as usize,
@@ -542,8 +559,16 @@ pub(super) fn alloc_kv_and_gdn_caches(
         mtp_kv_layers,
         min_prepack_workspace_bytes,
         prefill_lane_reserve_bytes,
+        prefix_ratio: plan.scheduler.prefix_state_vram_ratio,
         min_kv_tokens_for_ctx: plan.max_context,
-    });
+    };
+    let post_kv_headroom = post_kv_physical_headroom_bytes(&budget_args);
+    if let Ok(info) = onecat_ops::runtime::device_query(sess.device_id()) {
+        let cap = (arena.manifest.arena_bytes as usize)
+            .saturating_add((info.free_vram_bytes as usize).saturating_sub(post_kv_headroom));
+        budget_args.usable_vram_bytes = budget_args.usable_vram_bytes.min(cap);
+    }
+    let mut budget = compute_qwen4_kv_budget(&budget_args);
     // Keep prefix snapshot and lane reservations unchanged. Only the main arena scales
     // with context when a rank owns an independent per-sequence draft window.
     let df_ring = df_meta_early

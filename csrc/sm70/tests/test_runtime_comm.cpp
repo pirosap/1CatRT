@@ -562,6 +562,26 @@ bool test_nvlink_p2p_collectives(int32_t dev_count) {
   std::printf("  Testing Local P2P Comm with world_size=%d (nvlink_p2p=%s)\n",
               W, onecat_comm_has_nvlink_p2p(comms[0]) ? "true" : "false");
 
+  // A direct PCIe transport must not advertise NVLink-only operations.
+  for (int r = 0; r < W; ++r) {
+    OnecatDeviceInfo info{};
+    CHECK_OK(onecat_device_query(r, &info));
+    const uint32_t peers = ((1u << W) - 1u) & ~(1u << r);
+    if ((info.nvlink_peers_mask & peers) != peers) {
+      CHECK_TRUE(!onecat_comm_has_nvlink_p2p(comms[r]),
+                 "partial NVLink mesh advertised as full");
+      void* slot0[3]{};
+      void* slot1[3]{};
+      uint32_t* gen = nullptr;
+      int32_t size = 0, rank = 0;
+      int64_t capacity = 0;
+      CHECK_TRUE(onecat_comm_get_direct_push_mailbox(
+                     comms[r], slot0, slot1, &gen, &size, &rank, &capacity) ==
+                     ONECAT_ERR_UNSUPPORTED,
+                 "NVLink DirectPush exposed on PCIe");
+    }
+  }
+
   // Helper to run rank-parallel collective lambdas.
   auto run_all_ranks = [&](auto&& fn) -> bool {
     std::atomic<bool> ok{true};
@@ -990,6 +1010,54 @@ bool test_nvlink_p2p_collectives(int32_t dev_count) {
     }
   }
 
+  // TP4 in-place AllGather. Each source uses 4 MiB chunks. A short
+  // fifth chunk reuses the third chunk's staging slot while other CTAs may
+  // still be reading it. Distinguish sources, offsets and successive calls.
+  if (W == 4) {
+    constexpr size_t kHidden = 10240;
+    constexpr size_t kMaxCount = 4096 * kHidden / 4;
+    std::vector<void*> buffers(4);
+    for (int r = 0; r < W; ++r) {
+      CHECK_OK(onecat_vram_alloc(sessions[r], W * kMaxCount * sizeof(uint16_t),
+                                 &buffers[r]));
+    }
+    std::vector<uint16_t> expected(W * kMaxCount);
+    std::vector<uint16_t> actual(W * kMaxCount);
+    for (size_t rows : {4096u, 4080u, 2032u}) {
+      const size_t count = rows * kHidden / 4;
+      const size_t bytes = count * sizeof(uint16_t);
+      for (int trial = 0; trial < 4; ++trial) {
+        for (int r = 0; r < W; ++r) {
+          auto* src = expected.data() + r * count;
+          for (size_t i = 0; i < count; ++i) {
+            src[i] =
+                static_cast<uint16_t>(1 + (4 * r + trial) * 1024 + i % 1021);
+          }
+          auto* dst = static_cast<uint16_t*>(buffers[r]) + r * count;
+          CHECK_OK(onecat_memcpy_h2d_async(dst, src, bytes, streams[r]));
+        }
+        CHECK_TRUE(run_all_ranks([&](int r) {
+                     auto* src = static_cast<uint16_t*>(buffers[r]) + r * count;
+                     return onecat_comm_all_gather(comms[r], src, buffers[r],
+                                                   count, ONECAT_DTYPE_FP16,
+                                                   streams[r]) == ONECAT_OK;
+                   }),
+                   "in-place AllGather failed");
+        for (int r = 0; r < W; ++r) {
+          CHECK_OK(onecat_memcpy_d2h_async(actual.data(), buffers[r], W * bytes,
+                                           streams[r]));
+          CHECK_OK(onecat_stream_sync(streams[r]));
+          CHECK_TRUE(std::equal(expected.begin(), expected.begin() + W * count,
+                                actual.begin()),
+                     "in-place AllGather staging slot mismatch");
+        }
+      }
+    }
+    for (int r = 0; r < W; ++r) {
+      onecat_vram_free(sessions[r], buffers[r]);
+    }
+  }
+
   // --- 8d. Fused P2P AllReduce + Residual Add + RMSNorm (Standard & Gemma) ---
   {
     const float eps = 1e-6f;
@@ -1137,7 +1205,7 @@ bool test_nvlink_p2p_collectives(int32_t dev_count) {
   }
 
   // Test 7c2: 1-stage push Sandwich-RMSNorm (H=6656, M=16, post_gemma + next_gemma + K16 twin).
-  if (W == 2 || W == 4) {
+  if ((W == 2 || W == 4) && onecat_comm_has_nvlink_p2p(comms[0])) {
     const int32_t hidden_size = 6656;
     const int32_t num_tokens = 16;
     const float post_eps = 1e-8f;
@@ -2104,6 +2172,9 @@ bool test_sm_partition_and_dual_comm(int32_t dev_count) {
         CHECK_OK(onecat_memset_async(d_ps[r], r + 1, pair_bytes, st16[r]));
         CHECK_OK(onecat_stream_sync(st16[r]));
       }
+      const bool push_supported = onecat_comm_has_nvlink_p2p(lane_c[0]);
+      const auto expected_push =
+          push_supported ? ONECAT_OK : ONECAT_ERR_UNSUPPORTED;
       std::atomic<bool> ok16{true};
       std::vector<std::thread> th16;
       for (int32_t r = 0; r < 4; ++r) {
@@ -2119,8 +2190,8 @@ bool test_sm_partition_and_dual_comm(int32_t dev_count) {
           pd.gemma_style = false;
           pd.recv_only = false;
           for (int it = 0; it < 4; ++it) {
-            if (onecat_comm_1stage_push_rms_norm_fp16(lane_c[r], &pd, st16[r]) !=
-                ONECAT_OK) {
+            if (onecat_comm_1stage_push_rms_norm_fp16(
+                    lane_c[r], &pd, st16[r]) != expected_push) {
               ok16.store(false);
               return;
             }
@@ -2137,22 +2208,31 @@ bool test_sm_partition_and_dual_comm(int32_t dev_count) {
       for (auto& t : th16) t.join();
       CHECK_TRUE(ok16.load(),
                  "16-SM Green Context 64-tok push_rms_norm + 2 MiB pair_exchange failed");
-      // Verify K16 twin matches normed hidden_inout on every token (0..63), including >16!
-      std::vector<uint16_t> h_out(static_cast<size_t>(kPushToks) * kPushH);
-      std::vector<uint16_t> h_k16(static_cast<size_t>(kPushToks) * kPushH);
-      CHECK_OK(onecat_memcpy_d2h_async(h_out.data(), d_ph[0], push_bytes, st16[0]));
-      CHECK_OK(onecat_memcpy_d2h_async(h_k16.data(), d_pk16[0], push_bytes, st16[0]));
-      CHECK_OK(onecat_stream_sync(st16[0]));
-      for (int32_t t = 0; t < kPushToks; ++t) {
-        for (int32_t c = 0; c < kPushH; c += 257) {
-          const size_t k16_pos =
-              (static_cast<size_t>(c >> 4) * kPushToks + static_cast<size_t>(t)) * 16u +
-              static_cast<size_t>(c & 15);
-          CHECK_TRUE(h_k16[k16_pos] == h_out[static_cast<size_t>(t) * kPushH + c],
-                     "16-SM 64-tok push_rms_norm K16 twin mismatch");
-          const float v = std::fabs(fp16_to_float(h_out[static_cast<size_t>(t) * kPushH + c]));
-          CHECK_TRUE(std::fabs(v - 1.0f) <= 2e-2f,
-                     "16-SM 64-tok push_rms_norm unit-RMS magnitude mismatch");
+      if (push_supported) {
+        // Verify K16 twin matches normed hidden_inout on every token (0..63),
+        // including >16!
+        std::vector<uint16_t> h_out(static_cast<size_t>(kPushToks) * kPushH);
+        std::vector<uint16_t> h_k16(static_cast<size_t>(kPushToks) * kPushH);
+        CHECK_OK(onecat_memcpy_d2h_async(h_out.data(), d_ph[0], push_bytes,
+                                         st16[0]));
+        CHECK_OK(onecat_memcpy_d2h_async(h_k16.data(), d_pk16[0], push_bytes,
+                                         st16[0]));
+        CHECK_OK(onecat_stream_sync(st16[0]));
+        for (int32_t t = 0; t < kPushToks; ++t) {
+          for (int32_t c = 0; c < kPushH; c += 257) {
+            const size_t k16_pos = (static_cast<size_t>(c >> 4) * kPushToks +
+                                    static_cast<size_t>(t)) *
+                                       16u +
+                                   static_cast<size_t>(c & 15);
+            CHECK_TRUE(
+                h_k16[k16_pos] == h_out[static_cast<size_t>(t) * kPushH + c],
+                "16-SM 64-tok push_rms_norm K16 twin mismatch");
+            const float v = std::fabs(
+                fp16_to_float(h_out[static_cast<size_t>(t) * kPushH + c]));
+            CHECK_TRUE(
+                std::fabs(v - 1.0f) <= 2e-2f,
+                "16-SM 64-tok push_rms_norm unit-RMS magnitude mismatch");
+          }
         }
       }
       for (int32_t r = 0; r < 4; ++r) {
@@ -2165,8 +2245,9 @@ bool test_sm_partition_and_dual_comm(int32_t dev_count) {
         onecat_sm_partition_destroy(p16[r]);
       }
       std::printf(
-          "  [PASS] 16-SM Restricted Partition: 64-tok H=5120 Push+RMSNorm+K16 "
-          "& 2 MiB PairExchange (W=4)\n");
+          "  [PASS] 16-SM Restricted Partition: Push+RMSNorm+K16 %s, "
+          "2 MiB PairExchange (W=4)\n",
+          push_supported ? "verified" : "unsupported");
     }
 
     for (int32_t r = 0; r < W; ++r) {

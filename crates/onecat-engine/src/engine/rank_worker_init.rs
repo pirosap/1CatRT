@@ -100,9 +100,11 @@ impl RankHiCacheHost {
         info!(
             rank,
             max_slots,
+            rank_budget_bytes = per_rank_bytes,
+            amortized_gdn_bytes_per_block = eff_bpb.saturating_sub(kv_block_bytes),
             kv_slab_mb = format_args!("{:.1}", kv_slab_bytes as f64 / (1024.0 * 1024.0)),
             gdn_slot_kb = format_args!("{:.1}", gdn_slot_bytes as f64 / 1024.0),
-            "allocated L2 pinned CPU host HiCache slab"
+            "allocated L2 pinned CPU host HiCache slab (KV pinned now, GDN allocated on demand)"
         );
         Ok(Some(Self {
             kv_slab,
@@ -752,6 +754,7 @@ pub(super) fn rank_worker_init(ctx: &RankCtx) -> Result<(ActiveRankState, RankIn
         mtp_captured_buckets,
         mtp_lazy_buckets,
         captured_spec_ks,
+        free_after_capture: after_graph.free_vram_bytes,
         usable_kv_blocks: runner.usable_kv_blocks(),
         usable_gdn_slots: runner.usable_gdn_slots(),
         num_gdn_prefix_slots: runner.num_gdn_prefix_slots(),
@@ -790,15 +793,10 @@ mod tests {
 
     #[test]
     fn resolve_spec_capture_widths_respects_track_a_and_sanitizes_track_b() {
-        assert!(resolve_spec_capture_widths(0, true, vec![7, 3, 1]).is_empty());
-        assert_eq!(
-            resolve_spec_capture_widths(7, false, vec![7, 3, 1]),
-            vec![7]
-        );
-        assert_eq!(
-            resolve_spec_capture_widths(7, true, vec![1, 7, 3, 3, 0, 9]),
-            vec![7, 3, 1]
-        );
-        assert_eq!(resolve_spec_capture_widths(4, true, vec![]), vec![4]);
+        let f = resolve_spec_capture_widths;
+        assert!(f(0, true, vec![7, 3, 1]).is_empty());
+        assert_eq!(f(7, false, vec![7, 3, 1]), [7]);
+        assert_eq!(f(7, true, vec![1, 7, 3, 3, 0, 9]), [7, 3, 1]);
+        assert_eq!(f(4, true, vec![]), [4]);
     }
 }

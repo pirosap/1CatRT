@@ -25,12 +25,17 @@ pub(crate) struct SchedulerCliArgs {
     /// Admission KV watermark conservativeness multiplier in [0.0, 4.0] (default: 1.0).
     #[arg(long, default_value_t = DEFAULT_SCHEDULE_CONSERVATIVENESS)]
     pub(crate) schedule_conservativeness: f32,
-    /// Share of post-headroom free VRAM allocated to hybrid/SWA prefix state snapshots in [0.05, 0.55] (default: 0.50).
+    /// Upper bound on post-headroom VRAM for hybrid/SWA prefix snapshots [0.05, 0.55] (default: 0.50).
+    /// GDN also reserves at least 75% for KV and respects context and slot limits.
     #[arg(long, default_value_t = DEFAULT_PREFIX_STATE_VRAM_RATIO)]
     pub(crate) prefix_state_vram_ratio: f32,
     /// Disaggregated Prefill/Decode cluster role: `colocated` (default), `prefill`, or `decode`.
     #[arg(long, default_value = "colocated")]
     pub(crate) pd_role: String,
+    /// Reduce private Mini-PD scratch and start a lone long prompt on the main stream.
+    /// Keeps the existing hardware requirements and restricted chunk size.
+    #[arg(long)]
+    pub(crate) compact_prefill_lane: bool,
 }
 
 impl SchedulerCliArgs {
@@ -44,6 +49,7 @@ impl SchedulerCliArgs {
             schedule_conservativeness: self.schedule_conservativeness,
             prefix_state_vram_ratio: self.prefix_state_vram_ratio,
             pd_role: PdRole::parse_str(&self.pd_role)?,
+            compact_prefill_lane: self.compact_prefill_lane,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -511,8 +517,8 @@ pub(crate) enum Commands {
         /// Maximum concurrent in-flight/queued requests before HTTP 429 rejection (default: 256).
         #[arg(long, default_value_t = 256)]
         max_queue_depth: usize,
-        /// Per-request generation timeout in seconds before HTTP 504 cancellation (default: 600).
-        #[arg(long, default_value_t = 600)]
+        /// Per-request generation timeout in seconds before HTTP 504 cancellation (default: 3000).
+        #[arg(long, default_value_t = 3000)]
         request_timeout_s: u64,
         /// Preload one or more LoRA adapters at startup (`NAME=PATH`, repeatable).
         #[arg(long = "lora", value_name = "NAME=PATH")]
@@ -562,8 +568,8 @@ pub(crate) enum Commands {
         /// Maximum HTTP request body size in MiB (default: 32).
         #[arg(long, default_value_t = 32)]
         max_body_mb: usize,
-        /// Upstream proxy request timeout in seconds (default: 600).
-        #[arg(long, default_value_t = 600)]
+        /// Upstream proxy request timeout in seconds (default: 3000).
+        #[arg(long, default_value_t = 3000)]
         request_timeout_s: u64,
     },
 }
