@@ -564,7 +564,8 @@ bool test_varlen_sdpa(OnecatSession sess, OnecatStream st) {
       {"varlen_sdpa(D=72,4imgs_unaligned)", 16, 72, {5, 13, 0, 37, 105}},
       {"varlen_sdpa(D=80,4imgs)", 16, 80, {16, 64, 144, 196}},
       {"varlen_sdpa(D=128,4imgs)", 8, 128, {12, 36, 77, 131}},
-      {"varlen_sdpa_generic(D=96,4imgs)", 8, 96, {7, 25, 41, 63}},
+      {"varlen_sdpa_hmma96(D=96,4imgs_unaligned)", 8, 96, {7, 25, 41, 63}},
+      {"varlen_sdpa_generic(D=112,4imgs)", 8, 112, {7, 25, 41, 63}},
   };
 
   for (const auto& tc : cases) {

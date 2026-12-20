@@ -4,7 +4,7 @@
 //   2. onecat_vision_layernorm_fp16          (exact FP32 stats + optional residual)
 //   3. onecat_vision_gelu_fp16               (exact tanh-approx GELU, in/out-of-place)
 //   4. onecat_vision_rope_2d_fp16            (2D RoPE, NeoX & interleaved)
-//   5. onecat_vision_varlen_sdpa_fp16        (Flash-style varlen SDPA, D=64/72/80/128)
+//   5. onecat_vision_varlen_sdpa_fp16        (Flash-style varlen SDPA, D=64/72/80/96/128)
 //   6. onecat_vision_spatial_merge_fp16      (m x m spatial patch merger)
 //   7. onecat_vision_scatter_embed_fp16      (multimodal token scatter)
 //
@@ -12,8 +12,32 @@
 // Every kernel stays strictly within SM70 budget: lmem == 0B, regs <= 128.
 
 #include "../common/sm70_common.cuh"
+#include "../attention/paged_attn_common.cuh"
 
 #include <cfloat>
+
+template <>
+struct FlashOAccum<96> {
+  MmaTile8x32 t0, t1, t2;
+  __device__ __forceinline__ void zero() {
+    t0.zero();
+    t1.zero();
+    t2.zero();
+  }
+  __device__ __forceinline__ void scale_rows(float a_e, float a_o) {
+    t0.scale_rows(a_e, a_o);
+    t1.scale_rows(a_e, a_o);
+    t2.scale_rows(a_e, a_o);
+  }
+  __device__ __forceinline__ void store_half_smem(__half* dst, int32_t r_e,
+                                                  int32_t r_o, int32_t c0,
+                                                  float inv_e,
+                                                  float inv_o) const {
+    t0.store_half_smem(dst, 96, r_e, r_o, 0 + c0, inv_e, inv_o);
+    t1.store_half_smem(dst, 96, r_e, r_o, 32 + c0, inv_e, inv_o);
+    t2.store_half_smem(dst, 96, r_e, r_o, 64 + c0, inv_e, inv_o);
+  }
+};
 
 namespace {
 
@@ -354,8 +378,8 @@ __global__ __launch_bounds__(256, 4) void vision_rope_2d_fp16_kernel(
 // ============================================================================
 // 5. Variable-Length Multi-Image Flash-Style Vision SDPA
 //    Zero attention-matrix materialization, FP32 online softmax, unlimited
-//    images in ONE launch. Fast paths for D=64/72/80/128 (~48 regs, lmem=0B);
-//    generic fallback for any 1 <= D <= 256 (lmem=0B, regs <= 64).
+//    images in ONE launch. Warp fast paths for D=64/72/80/128, HMMA884 WMMA
+//    path for D=96, generic fallback for any 1 <= D <= 256 (lmem == 0B).
 // ============================================================================
 
 template <int32_t kHeadDim>
@@ -365,8 +389,8 @@ __global__ __launch_bounds__(256, 2) void vision_varlen_sdpa_fast_kernel(
     half* __restrict__ output, int32_t total_tokens, int32_t num_images,
     int32_t num_heads, float softmax_scale) {
   static_assert(kHeadDim == 64 || kHeadDim == 72 || kHeadDim == 80 ||
-                    kHeadDim == 128,
-                "kHeadDim must be 64, 72, 80, or 128");
+                    kHeadDim == 96 || kHeadDim == 128,
+                "kHeadDim must be 64, 72, 80, 96, or 128");
   constexpr int32_t kBM = 8;
   constexpr int32_t kBN = 32;
   constexpr int32_t kHalfD = kHeadDim / 2;
@@ -595,6 +619,244 @@ __global__ __launch_bounds__(256, 2) void vision_varlen_sdpa_generic_kernel(
       }
     }
     if (img_end >= tile_tok_end) break;
+  }
+}
+
+
+// ============================================================================
+// 5b. HMMA884 WMMA Flash Vision SDPA for D=96 (bidirectional, padded to D=128)
+// ============================================================================
+
+static __device__ __forceinline__ void vision_pv_accumulate_3tiles(
+    MmaTile8x32& t0, MmaTile8x32& t1, MmaTile8x32& t2,
+    const __half* __restrict__ s_p_row, const __half* __restrict__ s_kv,
+    int32_t base_c4, int32_t v_k_sub) {
+#pragma unroll 2
+  for (int32_t kt = 0; kt < 32; kt += 4) {
+    const uint2 pa = *reinterpret_cast<const uint2*>(s_p_row + kt);
+    const int32_t v_row = kt + v_k_sub;
+    const __half* v_ptr = s_kv + v_row * 128;
+    const int32_t vm = swizzle_c4(v_row, 0);
+    const uint2 vb0 =
+        *reinterpret_cast<const uint2*>(v_ptr + ((0 + base_c4) ^ vm) * 4);
+    const uint2 vb1 =
+        *reinterpret_cast<const uint2*>(v_ptr + ((8 + base_c4) ^ vm) * 4);
+    const uint2 vb2 =
+        *reinterpret_cast<const uint2*>(v_ptr + ((16 + base_c4) ^ vm) * 4);
+    t0.mma_rr(pa.x, pa.y, vb0.x, vb0.y);
+    t1.mma_rr(pa.x, pa.y, vb1.x, vb1.y);
+    t2.mma_rr(pa.x, pa.y, vb2.x, vb2.y);
+  }
+}
+
+__global__ __launch_bounds__(256, 1) void vision_varlen_sdpa_hmma96_kernel(
+    const __half* __restrict__ q, const __half* __restrict__ k,
+    const __half* __restrict__ v, const int32_t* __restrict__ cu_seqlens,
+    __half* __restrict__ output, int32_t total_tokens, int32_t num_images,
+    int32_t num_heads, float softmax_scale) {
+  constexpr int32_t kBM = 64;
+  constexpr int32_t kBN = 32;
+  constexpr int32_t kD = 96;
+  constexpr int32_t kPadD = 128;
+  constexpr int32_t kPStride = 40;
+  constexpr int32_t kQCols8 = kD / 8;
+  constexpr int32_t kQTotal8 = kBM * kQCols8;
+
+  __shared__ alignas(16) __half s_q[kBM][kPadD];
+  __shared__ alignas(16) __half s_kv[kBN][kPadD];
+  __shared__ alignas(16) __half s_p[kBM][kPStride];
+
+  const int32_t q_head = static_cast<int32_t>(blockIdx.x);
+  const int32_t q_tile_idx = static_cast<int32_t>(blockIdx.y);
+  const int32_t seq = static_cast<int32_t>(blockIdx.z);
+  const int32_t tid = static_cast<int32_t>(threadIdx.x);
+  const int32_t warp = tid >> 5;
+  const int32_t lane = tid & 31;
+
+  const int32_t q_start = __ldg(cu_seqlens + seq);
+  const int32_t kv_len = __ldg(cu_seqlens + seq + 1) - q_start;
+  if (kv_len <= 0) return;
+  const int32_t q_tile_base = q_tile_idx * kBM;
+  if (q_tile_base >= kv_len) return;
+
+  // Stage Q tile (96 cols padded to 128) into swizzled s_q.
+#pragma unroll 1
+  for (int32_t g = tid; g < kBM * 16; g += 256) {
+    const int32_t r = g / 16;
+    const int32_t c8 = g - r * 16;
+    uint2 u_lo = make_uint2(0u, 0u);
+    uint2 u_hi = make_uint2(0u, 0u);
+    if (q_tile_base + r < kv_len && c8 < kQCols8) {
+      const __half* qp =
+          q + (static_cast<int64_t>(q_start + q_tile_base + r) * num_heads +
+               q_head) *
+                  kD +
+          c8 * 8;
+      const uint4 raw = __ldg(reinterpret_cast<const uint4*>(qp));
+      u_lo = make_uint2(raw.x, raw.y);
+      u_hi = make_uint2(raw.z, raw.w);
+    }
+    *reinterpret_cast<uint2*>(&s_q[r][swizzle_c4(r, c8 * 2 + 0) * 4]) = u_lo;
+    *reinterpret_cast<uint2*>(&s_q[r][swizzle_c4(r, c8 * 2 + 1) * 4]) = u_hi;
+  }
+  __syncthreads();
+
+  const int32_t r_e = warp * 8 + ((lane & 16) >> 2) + (lane & 1);
+  const int32_t c0 = ((lane >> 2) & 3) * 8 + (lane & 2);
+  const int32_t in_quad = (lane & 3) | ((lane & 16) >> 2);
+  const int32_t q_row_smem = warp * 8 + in_quad;
+  const int32_t k_row_smem = ((lane >> 2) & 3) * 8 + in_quad;
+  const int32_t v_k_sub = lane & 3;
+  const int32_t pv_base_c4 = ((lane >> 2) & 3) * 2 + ((lane & 16) >> 4);
+
+  constexpr float kLog2E = 1.44269504088896340736f;
+  const float scale_log2 = softmax_scale * kLog2E;
+
+  FlashOAccum<96> o_acc;
+  o_acc.zero();
+  float m_e = -FLT_MAX;
+  float l_e = 0.0f;
+  float m_o = -FLT_MAX;
+  float l_o = 0.0f;
+
+  for (int32_t kv_tile = 0; kv_tile < kv_len; kv_tile += kBN) {
+    // Load K chunk (96 cols padded to 128).
+#pragma unroll 1
+    for (int32_t g = tid; g < kBN * 16; g += 256) {
+      const int32_t r = g / 16;
+      const int32_t c8 = g - r * 16;
+      uint4 raw = make_uint4(0u, 0u, 0u, 0u);
+      if (c8 < kQCols8 && kv_tile + r < kv_len) {
+        const int64_t off =
+            (static_cast<int64_t>(q_start + kv_tile + r) * num_heads + q_head) *
+                kD +
+            c8 * 8;
+        raw = __ldg(reinterpret_cast<const uint4*>(k + off));
+      }
+      __half* d = &s_kv[r][0];
+      *reinterpret_cast<uint2*>(d + swizzle_c4(r, c8 * 2 + 0) * 4) =
+          make_uint2(raw.x, raw.y);
+      *reinterpret_cast<uint2*>(d + swizzle_c4(r, c8 * 2 + 1) * 4) =
+          make_uint2(raw.z, raw.w);
+    }
+    __syncthreads();
+
+    MmaTile8x32 s_acc;
+    s_acc.zero();
+    qk_accumulate_chunk_dual<128, 128>(s_acc, &s_q[0][0], &s_kv[0][0],
+                                       q_row_smem, k_row_smem, 0);
+
+    const int32_t kv0 = kv_tile + c0 + 0;
+    const int32_t kv1 = kv_tile + c0 + 1;
+    const int32_t kv4 = kv_tile + c0 + 4;
+    const int32_t kv5 = kv_tile + c0 + 5;
+    const bool vld0 = kv0 < kv_len;
+    const bool vld1 = kv1 < kv_len;
+    const bool vld4 = kv4 < kv_len;
+    const bool vld5 = kv5 < kv_len;
+
+    float alpha_e;
+    {
+      const float se0 = vld0 ? (s_acc.v0 * scale_log2) : -FLT_MAX;
+      const float se1 = vld1 ? (s_acc.v1 * scale_log2) : -FLT_MAX;
+      const float se4 = vld4 ? (s_acc.v4 * scale_log2) : -FLT_MAX;
+      const float se5 = vld5 ? (s_acc.v5 * scale_log2) : -FLT_MAX;
+      const float tile_max_e =
+          row_reduce_max_8(fmaxf(fmaxf(se0, se1), fmaxf(se4, se5)));
+      const bool has_e = (tile_max_e > -1e30f);
+      const float m_new_e = has_e ? fmaxf(m_e, tile_max_e) : m_e;
+      alpha_e = has_e ? ((l_e > 0.0f) ? fast_exp2(m_e - m_new_e) : 0.0f) : 1.0f;
+      const float pe0 = (has_e && vld0) ? fast_exp2(se0 - m_new_e) : 0.0f;
+      const float pe1 = (has_e && vld1) ? fast_exp2(se1 - m_new_e) : 0.0f;
+      const float pe4 = (has_e && vld4) ? fast_exp2(se4 - m_new_e) : 0.0f;
+      const float pe5 = (has_e && vld5) ? fast_exp2(se5 - m_new_e) : 0.0f;
+      const float tile_l_e = row_reduce_sum_8((pe0 + pe1) + (pe4 + pe5));
+      if (has_e) {
+        l_e = l_e * alpha_e + tile_l_e;
+        m_e = m_new_e;
+      }
+      *reinterpret_cast<half2*>(&s_p[r_e][c0 + 0]) =
+          __floats2half2_rn(pe0, pe1);
+      *reinterpret_cast<half2*>(&s_p[r_e][c0 + 4]) =
+          __floats2half2_rn(pe4, pe5);
+    }
+
+    float alpha_o;
+    {
+      const int32_t r_o = r_e + 2;
+      const float so2 = vld0 ? (s_acc.v2 * scale_log2) : -FLT_MAX;
+      const float so3 = vld1 ? (s_acc.v3 * scale_log2) : -FLT_MAX;
+      const float so6 = vld4 ? (s_acc.v6 * scale_log2) : -FLT_MAX;
+      const float so7 = vld5 ? (s_acc.v7 * scale_log2) : -FLT_MAX;
+      const float tile_max_o =
+          row_reduce_max_8(fmaxf(fmaxf(so2, so3), fmaxf(so6, so7)));
+      const bool has_o = (tile_max_o > -1e30f);
+      const float m_new_o = has_o ? fmaxf(m_o, tile_max_o) : m_o;
+      alpha_o = has_o ? ((l_o > 0.0f) ? fast_exp2(m_o - m_new_o) : 0.0f) : 1.0f;
+      const float po2 = (has_o && vld0) ? fast_exp2(so2 - m_new_o) : 0.0f;
+      const float po3 = (has_o && vld1) ? fast_exp2(so3 - m_new_o) : 0.0f;
+      const float po6 = (has_o && vld4) ? fast_exp2(so6 - m_new_o) : 0.0f;
+      const float po7 = (has_o && vld5) ? fast_exp2(so7 - m_new_o) : 0.0f;
+      const float tile_l_o = row_reduce_sum_8((po2 + po3) + (po6 + po7));
+      if (has_o) {
+        l_o = l_o * alpha_o + tile_l_o;
+        m_o = m_new_o;
+      }
+      *reinterpret_cast<half2*>(&s_p[r_o][c0 + 0]) =
+          __floats2half2_rn(po2, po3);
+      *reinterpret_cast<half2*>(&s_p[r_o][c0 + 4]) =
+          __floats2half2_rn(po6, po7);
+    }
+
+    o_acc.scale_rows(alpha_e, alpha_o);
+    __syncthreads();
+
+    // Load V chunk (96 cols padded to 128).
+#pragma unroll 1
+    for (int32_t g = tid; g < kBN * 16; g += 256) {
+      const int32_t r = g / 16;
+      const int32_t c8 = g - r * 16;
+      uint4 raw = make_uint4(0u, 0u, 0u, 0u);
+      if (c8 < kQCols8 && kv_tile + r < kv_len) {
+        const int64_t off =
+            (static_cast<int64_t>(q_start + kv_tile + r) * num_heads + q_head) *
+                kD +
+            c8 * 8;
+        raw = __ldg(reinterpret_cast<const uint4*>(v + off));
+      }
+      __half* d = &s_kv[r][0];
+      *reinterpret_cast<uint2*>(d + swizzle_c4(r, c8 * 2 + 0) * 4) =
+          make_uint2(raw.x, raw.y);
+      *reinterpret_cast<uint2*>(d + swizzle_c4(r, c8 * 2 + 1) * 4) =
+          make_uint2(raw.z, raw.w);
+    }
+    __syncthreads();
+
+    vision_pv_accumulate_3tiles(o_acc.t0, o_acc.t1, o_acc.t2,
+                                &s_p[q_row_smem][0], &s_kv[0][0], pv_base_c4,
+                                v_k_sub);
+    __syncthreads();
+  }
+
+  const float inv_l_e = (l_e > 0.0f) ? (1.0f / l_e) : 0.0f;
+  const float inv_l_o = (l_o > 0.0f) ? (1.0f / l_o) : 0.0f;
+  o_acc.store_half_smem(&s_q[0][0], r_e, r_e + 2, c0, inv_l_e, inv_l_o);
+  __syncthreads();
+
+#pragma unroll 1
+  for (int32_t g = tid; g < kQTotal8; g += 256) {
+    const int32_t r = g / kQCols8;
+    const int32_t c8 = g - r * kQCols8;
+    if (q_tile_base + r < kv_len) {
+      __half* out_p =
+          output + (static_cast<int64_t>(q_start + q_tile_base + r) * num_heads +
+                    q_head) *
+                       kD +
+          c8 * 8;
+      const uint4 val = *reinterpret_cast<const uint4*>(
+          &s_q[0][0] + r * kD + c8 * 8);
+      *reinterpret_cast<uint4*>(out_p) = val;
+    }
   }
 }
 
@@ -947,6 +1209,19 @@ extern "C" OnecatStatus onecat_vision_varlen_sdpa_fp16(
   auto* oh = static_cast<half*>(desc->output);
 
   if (aligned16) {
+    if (head_dim == 96 && num_images <= 65535) {
+      const int32_t q_tiles = ceil_div(total_tokens, 64);
+      const bool q_tile_ok = q_tiles <= 65535;
+      if (q_tile_ok) {
+        const dim3 hgrid(static_cast<unsigned int>(num_heads),
+                         static_cast<unsigned int>(q_tiles),
+                         static_cast<unsigned int>(num_images));
+        vision_varlen_sdpa_hmma96_kernel<<<hgrid, 256, 0, cu>>>(
+            qh, kh, vh, desc->cu_seqlens, oh, total_tokens, num_images,
+            num_heads, scale);
+        return check_kernel_launch("vision_varlen_sdpa_hmma96_kernel");
+      }
+    }
     if (head_dim == 64) {
       vision_varlen_sdpa_fast_kernel<64><<<grid, 256, 0, cu>>>(
           qh, kh, vh, desc->cu_seqlens, oh, total_tokens, num_images, num_heads,
@@ -964,6 +1239,12 @@ extern "C" OnecatStatus onecat_vision_varlen_sdpa_fp16(
           qh, kh, vh, desc->cu_seqlens, oh, total_tokens, num_images, num_heads,
           scale);
       return check_kernel_launch("vision_varlen_sdpa_fast_kernel<80>");
+    }
+    if (head_dim == 96) {
+      vision_varlen_sdpa_fast_kernel<96><<<grid, 256, 0, cu>>>(
+          qh, kh, vh, desc->cu_seqlens, oh, total_tokens, num_images, num_heads,
+          scale);
+      return check_kernel_launch("vision_varlen_sdpa_fast_kernel<96>");
     }
     if (head_dim == 128) {
       vision_varlen_sdpa_fast_kernel<128><<<grid, 256, 0, cu>>>(

@@ -29,7 +29,7 @@ pub use crate::pixtral_preprocess::{
     PIXTRAL_DEFAULT_IMAGE_END_TOKEN_ID, PIXTRAL_DEFAULT_IMAGE_TOKEN_ID,
     PIXTRAL_DEFAULT_MAX_IMAGE_EDGE, PIXTRAL_DEFAULT_MERGE_SIZE, PIXTRAL_DEFAULT_NORM_EPS,
     PIXTRAL_DEFAULT_PATCH_SIZE, PIXTRAL_DEFAULT_ROPE_THETA, PixtralGrid, PixtralVisionConfig,
-    build_pixtral_rope_2d, plan_pixtral_grid, resize_rgb_bicubic,
+    build_pixtral_rope_2d, plan_pixtral_grid, resize_rgb_bicubic, resize_rgb_lanczos,
 };
 use crate::preprocess::{RgbImage, pack_rgb_patches};
 use crate::tower_types::VisionLinear;

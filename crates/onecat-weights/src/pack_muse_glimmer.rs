@@ -29,6 +29,8 @@ use crate::source::WeightSource;
 
 #[path = "pack_muse_glimmer_dflash2.rs"]
 mod dflash2;
+#[path = "pack_muse_glimmer_vision.rs"]
+pub mod vision;
 
 #[cfg(test)]
 #[path = "pack_muse_glimmer_tests.rs"]
@@ -126,11 +128,7 @@ pub fn pack_muse_glimmer_to_onecw(
     let spec = resolve_spec(&root, &src, tp)?;
     let m = &spec.meta;
 
-    let skipped_vision = src
-        .tensor_names()
-        .iter()
-        .filter(|n| n.contains("vision_"))
-        .count();
+    let vis_plan = vision::detect_from_config(&root, &src);
     info!(
         model = %model_dir.display(),
         arch = %m.model_arch,
@@ -142,7 +140,7 @@ pub fn pack_muse_glimmer_to_onecw(
         nvfp4 = m.is_nvfp4,
         prepack_qpn2 = opts.prepack_qpn2,
         has_dflash2 = opts.dflash2_dir.is_some(),
-        skipped_vision,
+        has_vision = vis_plan.is_some(),
         "packing Muse-Glimmer Safetensors to .1cw in pure Rust"
     );
 
@@ -211,6 +209,9 @@ pub fn pack_muse_glimmer_to_onecw(
         )?;
     }
 
+    if let Some(vp) = vis_plan {
+        vision::emit_replicated(&src, vp, &mut writers)?;
+    }
     let has_dflash2 = if let Some(ref df_dir) = opts.dflash2_dir {
         dflash2::emit_replicated(df_dir, &mut writers, tp, opts.prepack_qpn2)?;
         true
@@ -286,7 +287,7 @@ pub fn pack_muse_glimmer_to_onecw(
         "is_nvfp4": m.is_nvfp4,
         "has_mtp": false,
         "has_dflash2": has_dflash2,
-        "skipped_vision_tensors": skipped_vision,
+        "has_vision": vis_plan.is_some(),
         "total_disk_bytes": total_disk_bytes,
         "elapsed_s": (elapsed_s * 1000.0).round() / 1000.0,
     });

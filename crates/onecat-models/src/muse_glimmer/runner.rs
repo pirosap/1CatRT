@@ -39,6 +39,8 @@ impl ModelRunner for MuseGlimmerRank {
         stream: OnecatStream,
     ) -> Result<()> {
         self.step_io.validate_step(input)?;
+        self.vision
+            .stage_prefill(input.is_pure_decode, &input.vision_inputs)?;
         self.invalidate_dflash2_block_table();
         self.step_io.upload_step(input, |s| s, stream)
     }
@@ -187,6 +189,11 @@ impl ModelRunner for MuseGlimmerRank {
     #[inline]
     fn has_mtp(&self) -> bool {
         self.dflash2.is_some()
+    }
+
+    #[inline]
+    fn has_vision_tower(&self) -> bool {
+        self.vision.has_vision()
     }
 
     #[inline]

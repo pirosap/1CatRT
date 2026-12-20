@@ -95,6 +95,15 @@ fn push_nvfp4(
 }
 
 fn write_synthetic_model(dir: &Path, nvfp4: bool) {
+    write_synthetic_model_opts(dir, nvfp4, false);
+}
+
+fn bf16_val(v: f32) -> [u8; 2] {
+    let bits = v.to_bits();
+    ((bits >> 16) as u16).to_le_bytes()
+}
+
+fn write_synthetic_model_opts(dir: &Path, nvfp4: bool, with_vision: bool) {
     let (v, h, inter, hq, hkv, d, nl) = (200usize, 128usize, 256usize, 4usize, 2usize, 32usize, 2);
     let mut cfg = json!({
         "architectures": ["MuseGlimmerForConditionalGeneration"],
@@ -120,6 +129,17 @@ fn write_synthetic_model(dir: &Path, nvfp4: bool) {
             "tie_word_embeddings": false
         }
     });
+    if with_vision {
+        cfg["vision_config"] = json!({
+            "patch_size": 14,
+            "merge_size": 2,
+            "patch_temporal": 2,
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "pos_emb_height": 4,
+            "pos_emb_width": 4
+        });
+    }
     if nvfp4 {
         cfg["quantization_config"] = json!({
             "quant_method": "modelopt",
@@ -204,11 +224,112 @@ fn write_synthetic_model(dir: &Path, nvfp4: bool) {
             }
         }
     }
+    if with_vision {
+        let (vh, vinter, _vt, v_adapter, v_text) = (32usize, 64usize, 2usize, 48usize, 96usize);
+        let bf = |n: usize| [0x80u8, 0x3Fu8].repeat(n);
+        // Folded frame0=1.0 + frame1=2.0 -> 3.0 (per output row: frame0 then frame1).
+        let mut pe_raw = Vec::with_capacity(vh * 1176 * 2);
+        for _ in 0..vh {
+            for _ in 0..588 {
+                pe_raw.extend_from_slice(&[0x80, 0x3F]);
+            }
+            for _ in 0..588 {
+                pe_raw.extend_from_slice(&[0x00, 0x40]);
+            }
+        }
+        ts.push((
+            "model.vision_tower.patch_embedder.patch_embedding.weight".into(),
+            "BF16",
+            vec![vh, 1176],
+            pe_raw,
+        ));
+        ts.push((
+            "model.vision_tower.patch_embedder.position_embedding_table.weight".into(),
+            "BF16",
+            vec![16, vh],
+            bf(16 * vh),
+        ));
+        for rel in [
+            "ln_pre.weight",
+            "ln_pre.bias",
+            "ln_post.weight",
+            "ln_post.bias",
+        ] {
+            ts.push((
+                format!("model.vision_tower.{rel}"),
+                "BF16",
+                vec![vh],
+                bf(vh),
+            ));
+        }
+        for l in 0..2 {
+            let lp = format!("model.vision_tower.layers.{l}");
+            for suffix in [
+                "norm1.weight",
+                "norm1.bias",
+                "norm2.weight",
+                "norm2.bias",
+                "attn.q_proj.bias",
+                "attn.k_proj.bias",
+                "attn.v_proj.bias",
+                "attn.proj.bias",
+                "mlp.fc1.bias",
+                "mlp.fc2.bias",
+            ] {
+                let len = if suffix.starts_with("mlp.fc1") {
+                    vinter
+                } else {
+                    vh
+                };
+                ts.push((format!("{lp}.{suffix}"), "BF16", vec![len], bf(len)));
+            }
+            for (name, n, k) in [
+                ("attn.q_proj", vh, vh),
+                ("attn.k_proj", vh, vh),
+                ("attn.v_proj", vh, vh),
+                ("attn.proj", vh, vh),
+                ("mlp.fc1", vinter, vh),
+                ("mlp.fc2", vh, vinter),
+            ] {
+                ts.push((format!("{lp}.{name}.weight"), "BF16", vec![n, k], bf(n * k)));
+            }
+        }
+        // Adapter fc1 columns encode their original index `c*4+s` so the packer's
+        // `[c*4+s] -> [s*hidden+c]` permutation can be verified.
+        let mut fc1_raw = Vec::with_capacity(v_adapter * vh * 4 * 2);
+        for _r in 0..v_adapter {
+            for col in 0..(vh * 4) {
+                fc1_raw.extend_from_slice(&bf16_val(col as f32));
+            }
+        }
+        ts.push((
+            "model.vision_adapter.fc1.weight".into(),
+            "BF16",
+            vec![v_adapter, vh * 4],
+            fc1_raw,
+        ));
+        ts.push((
+            "model.vision_adapter.fc2.weight".into(),
+            "BF16",
+            vec![v_adapter, v_adapter],
+            bf(v_adapter * v_adapter),
+        ));
+        ts.push((
+            "model.vision_projection.weight".into(),
+            "BF16",
+            vec![v_text, v_adapter],
+            bf(v_text * v_adapter),
+        ));
+    }
     let refs: Vec<(&str, &str, Vec<usize>, Vec<u8>)> = ts
         .into_iter()
         .map(|(n, dt, sh, b)| (Box::leak(n.into_boxed_str()) as &str, dt, sh, b))
         .collect();
     write_safetensors(&dir.join("model.safetensors"), &refs);
+}
+
+fn write_synthetic_model_vision(dir: &Path) {
+    write_synthetic_model_opts(dir, false, true);
 }
 
 fn write_synthetic_dflash2(dir: &Path, nvfp4: bool) {
@@ -445,4 +566,133 @@ fn packs_bf16_to_fp16_and_bf16_dflash2_tp2() {
             .shape,
         vec![256, 128]
     );
+}
+
+#[test]
+fn packs_muse_glimmer_vision_tensors_metadata_and_tp_sharding() {
+    use crate::gguf_dequant::f32_to_f16;
+
+    let model = TempDir::new("vis_m");
+    write_synthetic_model_vision(&model.0);
+    for tp in [1usize, 2] {
+        let out = TempDir::new(&format!("vis_out_tp{tp}"));
+        let sum = pack_muse_glimmer_to_onecw(
+            &model.0,
+            &out.0,
+            &MuseGlimmerPackOptions {
+                tp_size: tp,
+                dflash2_dir: None,
+                prepack_qpn2: false,
+                dedup_replicated: true,
+            },
+        )
+        .unwrap();
+        assert!(!sum.has_dflash2);
+        let f0 = OnecwFile::open(&out.0.join("rank0.1cw")).unwrap();
+
+        // Static patch embedding folds temporal frame0 (1.0) + frame1 (2.0) -> 3.0.
+        let pe = f0.tensor("vision.patch_embedding.weight").unwrap();
+        assert_eq!(pe.dtype, "fp16");
+        assert_eq!(pe.shape, vec![32, 588]);
+        let pe_bytes = f0
+            .read_tensor_bytes("vision.patch_embedding.weight")
+            .unwrap()
+            .unwrap();
+        let three = f32_to_f16(3.0).to_le_bytes();
+        assert!(pe_bytes.chunks_exact(2).all(|b| b == three));
+
+        // Adapter fc1 columns are permuted from HF `[c*4+s]` to `[s*hidden+c]`.
+        let fc1 = f0.tensor("vision.adapter.fc1.weight").unwrap();
+        assert_eq!(fc1.shape, vec![48, 128]);
+        let fc1_bytes = f0
+            .read_tensor_bytes("vision.adapter.fc1.weight")
+            .unwrap()
+            .unwrap();
+        for s in 0..4usize {
+            for c in 0..32usize {
+                let col = s * 32 + c;
+                let got = u16::from_le_bytes([fc1_bytes[col * 2], fc1_bytes[col * 2 + 1]]);
+                assert_eq!(
+                    got,
+                    f32_to_f16((c * 4 + s) as f32),
+                    "col {col} (s={s}, c={c})"
+                );
+            }
+        }
+
+        // Residual-stream scaling: ln_pre gamma/beta and residual-writing biases are
+        // stored divided by MUSE_GLIMMER_VISION_RESIDUAL_SCALE; other norms are untouched.
+        let inv = f32_to_f16(1.0 / super::vision::MUSE_GLIMMER_VISION_RESIDUAL_SCALE);
+        for name in [
+            "vision.ln_pre.weight",
+            "vision.ln_pre.bias",
+            "vision.layers.0.attn.proj.bias",
+            "vision.layers.1.mlp.fc2.bias",
+        ] {
+            let bytes = f0.read_tensor_bytes(name).unwrap().unwrap();
+            assert!(
+                bytes
+                    .chunks_exact(2)
+                    .all(|b| u16::from_le_bytes([b[0], b[1]]) == inv),
+                "{name} must be residual-scaled"
+            );
+        }
+        let one = f32_to_f16(1.0);
+        for name in [
+            "vision.ln_post.weight",
+            "vision.ln_post.bias",
+            "vision.layers.0.norm1.weight",
+            "vision.layers.0.mlp.fc1.bias",
+        ] {
+            let bytes = f0.read_tensor_bytes(name).unwrap().unwrap();
+            assert!(
+                bytes
+                    .chunks_exact(2)
+                    .all(|b| u16::from_le_bytes([b[0], b[1]]) == one),
+                "{name} must stay unscaled"
+            );
+        }
+
+        // Position table and full (unsharded) vision tower tensors are replicated on every rank.
+        assert_eq!(
+            f0.tensor("vision.position_embedding_table.weight")
+                .unwrap()
+                .shape,
+            vec![16, 32]
+        );
+        assert_eq!(
+            f0.tensor("vision.layers.0.attn.qkv.weight").unwrap().shape,
+            vec![96, 32]
+        );
+        assert_eq!(
+            f0.tensor("vision.layers.0.attn.qkv.bias").unwrap().shape,
+            vec![96]
+        );
+        assert_eq!(
+            f0.tensor("vision.layers.0.attn.proj.weight").unwrap().shape,
+            vec![32, 32]
+        );
+        assert_eq!(
+            f0.tensor("vision.layers.0.mlp.fc1.weight").unwrap().shape,
+            vec![64, 32]
+        );
+        assert_eq!(
+            f0.tensor("vision.layers.0.mlp.fc2.weight").unwrap().shape,
+            vec![32, 64]
+        );
+        assert_eq!(
+            f0.tensor("vision.layers.1.mlp.fc1.bias").unwrap().shape,
+            vec![64]
+        );
+        assert_eq!(
+            f0.tensor("vision.projection.weight").unwrap().shape,
+            vec![96, 48]
+        );
+        if tp > 1 {
+            let f1 = OnecwFile::open(&out.0.join("rank1.1cw")).unwrap();
+            let f1_meta = f1.tensor("vision.layers.0.attn.qkv.weight").unwrap();
+            assert_eq!(f1_meta.shape, vec![96, 32]);
+            assert!(f1_meta.replicated);
+        }
+    }
 }

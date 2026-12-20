@@ -32,6 +32,7 @@ use crate::blocks::dflash2::DFlash2Shared;
 use crate::blocks::{LayerCancelPacer, StepCancelContext, require_comm};
 
 use super::types::{MuseGlimmerLayerWeights, MuseGlimmerScratch, MuseGlimmerShared, StepPtrs};
+use super::vision::MuseGlimmerVisionState;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn forward_backbone(
@@ -41,6 +42,7 @@ pub(super) fn forward_backbone(
     sc: &MuseGlimmerScratch,
     df_shared: Option<&DFlash2Shared>,
     df_aux_taps: Option<&[DeviceBuffer]>,
+    vision: Option<&mut MuseGlimmerVisionState>,
     num_seqs: i32,
     num_tokens: i32,
     max_q_len: i32,
@@ -70,7 +72,7 @@ pub(super) fn forward_backbone(
         return Ok(false);
     }
 
-    // 1. Raw embedding lookup -> weightless RMSNorm (`embed_norm`) -> layer 0 `input_layernorm`.
+    // 1. Raw embedding lookup -> optional vision scatter -> weightless RMSNorm (`embed_norm`).
     ops_tensor::embedding_lookup_fp16(
         ptrs.token_ids,
         sh.embed_tokens,
@@ -80,6 +82,15 @@ pub(super) fn forward_backbone(
         sh.vocab_size,
         stream,
     )?;
+    if let Some(vis) = vision {
+        vis.encode_and_scatter_if_pending(
+            sess,
+            comm,
+            DeviceMutPtr::from_buf(&sc.d_residual),
+            num_tokens,
+            stream,
+        )?;
+    }
     rms_norm_inplace_or_copy(
         DevicePtr::from_buf(&sc.d_residual),
         sh.d_ones_h.as_ptr(),

@@ -528,6 +528,38 @@ impl VisionModelMetadata {
                     .and_then(Value::as_i64)
                     .map(|v| v as i32)
             };
+            if meta.arch == VisionArch::MuseGlimmer {
+                meta.patch_size = vc
+                    .and_then(|v| v.get("patch_size"))
+                    .and_then(Value::as_u64)
+                    .filter(|&p| p > 0)
+                    .map_or(crate::muse_glimmer_vit::MUSE_GLIMMER_PATCH_SIZE, |p| {
+                        p as usize
+                    });
+                meta.merge_size = vc
+                    .and_then(|v| v.get("merge_size"))
+                    .and_then(Value::as_u64)
+                    .filter(|&m| m > 0)
+                    .map_or(crate::muse_glimmer_vit::MUSE_GLIMMER_MERGE_SIZE, |m| {
+                        m as usize
+                    });
+                meta.temporal_patch_size = vc
+                    .and_then(|v| v.get("patch_temporal"))
+                    .and_then(Value::as_u64)
+                    .filter(|&t| t > 0)
+                    .map_or(2, |t| t as usize);
+                meta.max_image_tokens = crate::muse_glimmer_vit::MUSE_GLIMMER_MAX_IMAGE_TOKENS;
+                meta.vision_start_token_id =
+                    crate::muse_glimmer_vit::MUSE_GLIMMER_IMAGE_START_TOKEN_ID;
+                meta.vision_end_token_id =
+                    crate::muse_glimmer_vit::MUSE_GLIMMER_IMAGE_END_TOKEN_ID;
+                meta.image_token_id = tok_id("image_token_id")
+                    .unwrap_or(crate::muse_glimmer_vit::MUSE_GLIMMER_IMAGE_TOKEN_ID);
+                let cell = meta.patch_size * meta.merge_size;
+                meta.min_pixels = cell * cell;
+                meta.max_pixels = meta.max_image_tokens.saturating_mul(cell * cell);
+                return meta;
+            }
             if meta.arch == VisionArch::MistralPixtral {
                 let ve = root.get("vision_encoder").or(vc);
                 meta.patch_size = ve

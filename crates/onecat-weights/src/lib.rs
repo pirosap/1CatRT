@@ -93,6 +93,7 @@ pub use pack_engram::{
 pub use pack_gemma4::{Gemma4PackMeta, Gemma4PackOptions, pack_gemma4_to_onecw};
 pub use pack_inkling2::{Inkling2PackOptions, pack_inkling2_to_onecw};
 pub use pack_mistral5::{Mistral5PackOptions, pack_mistral5_to_onecw, shard_gdp_householder_rows};
+pub use pack_muse_glimmer::vision::MUSE_GLIMMER_VISION_RESIDUAL_SCALE;
 pub use pack_muse_glimmer::{
     MUSE_GLIMMER_VOCAB_ALIGN, MuseGlimmerPackMeta, MuseGlimmerPackOptions,
     muse_glimmer_padded_vocab, pack_muse_glimmer_to_onecw, parse_muse_glimmer_meta,

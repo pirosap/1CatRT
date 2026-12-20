@@ -150,7 +150,18 @@ pub fn resolve_or_prepare_pack_dir_with_options(
     };
     let base_tag = match fmt {
         SourceFormat::Safetensors if detect_wna16_config(cfg_dir)?.is_some() => "auto_v21_wna16",
-        SourceFormat::Safetensors => "auto_v2_st",
+        SourceFormat::Safetensors => {
+            let cfg_text = fs::read_to_string(cfg_dir.join("config.json")).unwrap_or_default();
+            if cfg_text.contains("MuseGlimmerForConditionalGeneration")
+                || cfg_text.contains("\"muse_glimmer\"")
+            {
+                // v3: Muse-Glimmer vision tower is stored full-replicated (no TP
+                // sharding) plus residual-scaled ln_pre / proj.bias / fc2.bias.
+                "auto_v2_st_mgv3"
+            } else {
+                "auto_v2_st"
+            }
+        }
         SourceFormat::Gguf => "auto_v22_gguf",
         SourceFormat::Onecw => unreachable!(),
     };

@@ -313,7 +313,15 @@ impl ChatTemplateRenderer {
                 self.build_context(messages, opts)
             };
             match hf.get_template("hf_chat").and_then(|t| t.render(&hf_ctx)) {
-                Ok(rendered) => {
+                Ok(mut rendered) => {
+                    if self.fallback_family == TemplateFamily::MuseGlimmer {
+                        for ph in [VISION_PLACEHOLDER, VIDEO_PLACEHOLDER] {
+                            let esc = ph.replace("<|", "< |");
+                            if rendered.contains(&esc) {
+                                rendered = rendered.replace(&esc, ph);
+                            }
+                        }
+                    }
                     let mo = (!self.hf_uses_tool_call_id && is_reordered).then_some(plan.order);
                     (rendered, mo)
                 }

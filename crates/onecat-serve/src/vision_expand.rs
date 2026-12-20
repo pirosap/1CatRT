@@ -8,9 +8,10 @@ use anyhow::{Context, Result};
 use onecat_engine::VisionImageInput;
 use onecat_vision::deepseek_vit::plan_deepseek_v41_grid;
 use onecat_vision::{
-    PIXTRAL_DEFAULT_IMAGE_BREAK_TOKEN_ID, PIXTRAL_DEFAULT_IMAGE_END_TOKEN_ID,
-    PIXTRAL_DEFAULT_MAX_IMAGE_EDGE, RgbImage, VisionArch, VisionModelMetadata, fnv1a_64_image,
-    plan_pixtral_grid, resize_rgb_bicubic, resize_rgb_bilinear, smart_resize_grid,
+    MUSE_GLIMMER_MAX_IMAGE_TOKENS, PIXTRAL_DEFAULT_IMAGE_BREAK_TOKEN_ID,
+    PIXTRAL_DEFAULT_IMAGE_END_TOKEN_ID, PIXTRAL_DEFAULT_MAX_IMAGE_EDGE, RgbImage, VisionArch,
+    VisionModelMetadata, fnv1a_64_image, plan_muse_glimmer_grid, plan_pixtral_grid,
+    resize_rgb_bicubic, resize_rgb_bilinear, resize_rgb_lanczos, smart_resize_grid,
 };
 
 use super::{AUDIO_PLACEHOLDER, VIDEO_PLACEHOLDER, VISION_PLACEHOLDER};
@@ -126,6 +127,28 @@ pub(super) fn expand_single_media_item(
         let chash = salt_content_hash(base_hash, prepped.width, prepped.height, gthw);
         let toff = push_vision_span(prompt_tokens, eff, n_tok);
         let mut v = VisionImageInput::new(prepped, chash, toff, n_tok);
+        v.grid_thw = Some(gthw);
+        return Ok((v, toff, gthw));
+    }
+    if !is_video && eff.arch == VisionArch::MuseGlimmer {
+        let max_toks = if eff.max_image_tokens > 0 {
+            eff.max_image_tokens
+        } else {
+            MUSE_GLIMMER_MAX_IMAGE_TOKENS
+        };
+        let mg = plan_muse_glimmer_grid(
+            first.height,
+            first.width,
+            eff.patch_size,
+            eff.merge_size,
+            max_toks,
+        )?;
+        let gthw = [1i32, mg.merged_h as i32, mg.merged_w as i32];
+        let chash = salt_content_hash(base_hash, mg.width, mg.height, gthw);
+        let n_tok = mg.num_merged_tokens();
+        let toff = push_vision_span(prompt_tokens, eff, n_tok);
+        let resized = resize_rgb_lanczos(&frames.remove(0), mg.height, mg.width)?;
+        let mut v = VisionImageInput::new(resized, chash, toff, n_tok);
         v.grid_thw = Some(gthw);
         return Ok((v, toff, gthw));
     }

@@ -128,22 +128,43 @@ pub fn plan_pixtral_grid(
 }
 
 /// Resizes an `RgbImage` with bicubic (Catmull-Rom) interpolation matching PIL/Pixtral.
-pub fn resize_rgb_bicubic(img: &RgbImage, target_h: usize, target_w: usize) -> Result<RgbImage> {
+fn resize_rgb_filtered(
+    img: &RgbImage,
+    target_h: usize,
+    target_w: usize,
+    filter: image::imageops::FilterType,
+) -> Result<RgbImage> {
     if target_h == 0 || target_w == 0 {
-        bail!("resize_rgb_bicubic: target dims must be positive");
+        bail!("resize_rgb: target dims must be positive");
     }
     if img.height == target_h && img.width == target_w {
         return Ok(img.clone());
     }
     let src = image::RgbImage::from_raw(img.width as u32, img.height as u32, img.data.clone())
-        .context("resize_rgb_bicubic: invalid RGB buffer length")?;
-    let resized = image::imageops::resize(
-        &src,
-        target_w as u32,
-        target_h as u32,
-        image::imageops::FilterType::CatmullRom,
-    );
+        .context("resize_rgb: invalid RGB buffer length")?;
+    let resized = image::imageops::resize(&src, target_w as u32, target_h as u32, filter);
     RgbImage::new(target_w, target_h, resized.into_raw())
+}
+
+/// Catmull-Rom (bicubic) resize used by Pixtral-family preprocessing.
+pub fn resize_rgb_bicubic(img: &RgbImage, target_h: usize, target_w: usize) -> Result<RgbImage> {
+    resize_rgb_filtered(
+        img,
+        target_h,
+        target_w,
+        image::imageops::FilterType::CatmullRom,
+    )
+}
+
+/// Lanczos-3 resize matching HuggingFace `PILImageResampling.LANCZOS` / llama.cpp
+/// `RESIZE_ALGO_LANCZOS` (Muse-Glimmer vision processor).
+pub fn resize_rgb_lanczos(img: &RgbImage, target_h: usize, target_w: usize) -> Result<RgbImage> {
+    resize_rgb_filtered(
+        img,
+        target_h,
+        target_w,
+        image::imageops::FilterType::Lanczos3,
+    )
 }
 
 /// Builds Pixtral 2D RoPE `(cos, sin)` tables `[total_patches, head_dim / 2]` matching

@@ -7,6 +7,7 @@ mod dflash2;
 mod layers;
 mod runner;
 mod types;
+mod vision;
 
 use std::fs;
 use std::sync::Arc;
@@ -37,6 +38,7 @@ use crate::blocks::{
 use self::layers::forward_backbone;
 pub use self::types::muse_glimmer_spec_widths_for_bucket;
 use self::types::{MuseGlimmerLayerWeights, MuseGlimmerScratch, MuseGlimmerShared, StepPtrs};
+use self::vision::{MUSE_GLIMMER_VISION_SCRATCH_RESERVE_BYTES, MuseGlimmerVisionState};
 
 const FP16_ONE_BITS: u16 = 0x3C00;
 const DFLASH2_MAX_BATCH_CAP: usize = 32;
@@ -51,6 +53,7 @@ pub struct MuseGlimmerRank {
     lm_head_scaled_in_weight: bool,
     max_batch: usize,
     dflash2: Option<SharedDFlash2Engine>,
+    vision: MuseGlimmerVisionState,
     capture_spec_k: usize,
     has_rope_pos_delta: bool,
 }
@@ -227,6 +230,7 @@ impl MuseGlimmerRank {
             stream,
         )?;
 
+        let vision = MuseGlimmerVisionState::from_arena(&arena, stream)?;
         let total_kv_blocks = budget_shared_kv_blocks(
             sess,
             &arena,
@@ -239,6 +243,7 @@ impl MuseGlimmerRank {
             df_meta.as_ref(),
             df_max_batch,
             max_step_tokens,
+            vision.has_vision(),
         )?;
         let kv_arena = PagedKvArena::alloc(
             sess,
@@ -363,6 +368,7 @@ impl MuseGlimmerRank {
             lm_head_scaled_in_weight,
             max_batch,
             dflash2,
+            vision,
             capture_spec_k: df_steps,
             has_rope_pos_delta: false,
         })
@@ -451,6 +457,7 @@ impl MuseGlimmerRank {
             &self.scratch,
             self.dflash2.as_ref().map(|d| d.shared.as_ref()),
             self.dflash2.as_ref().map(|d| d.d_aux_taps.as_slice()),
+            Some(&mut self.vision),
             num_seqs,
             num_tokens,
             max_q_len,
@@ -489,6 +496,7 @@ fn budget_shared_kv_blocks(
     df_meta: Option<&DFlash2Meta>,
     df_max_batch: usize,
     max_step_tokens: usize,
+    has_vision: bool,
 ) -> Result<usize> {
     let main_data =
         (block_size * local_kv_heads * head_dim * plan.kv_codec.bytes_per_elem_x2()) / 2;
@@ -517,12 +525,19 @@ fn budget_shared_kv_blocks(
     };
     let weight_delta = (arena.manifest.arena_bytes as usize)
         .saturating_sub(plan.vram.estimated_weights_bytes as usize);
+    let vis_reserve = if has_vision {
+        MUSE_GLIMMER_VISION_SCRATCH_RESERVE_BYTES
+    } else {
+        0
+    };
     let plan_budget = (plan.vram.kv_cache_bytes as usize)
         .saturating_sub(weight_delta)
         .saturating_sub(df_scratch)
+        .saturating_sub(vis_reserve)
         .saturating_sub(graph_headroom);
     let live_budget = free_now
         .saturating_sub(df_scratch)
+        .saturating_sub(vis_reserve)
         .saturating_sub(graph_headroom);
     let usable_bytes = plan_budget.min(live_budget);
     let blocks = (usable_bytes / per_blk).min(plan.vram.num_kv_blocks.max(1));
