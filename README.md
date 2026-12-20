@@ -84,11 +84,11 @@ onecat serve --model "$MODEL" --tp 2 \
 
 ### Measured results
 
-Test environment: 2 × Tesla V100 32 GB (TP2), Muse-Glimmer-1.5-30B NVFP4 with the DFlash2 drafter, context 440,128 (2 concurrent streams, INT8 KV). Source reports: `report-llm-glimmer15-1catrt-swap-2026-12-20.md`, `report-llm-1catrt-glimmer-cvec-2026-12-20.md` and `report-llm-1catrt-glimmer-vision-port-2026-12-20.md`.
+Test environment: 2 × Tesla V100 32 GB (TP2), Muse-Glimmer-1.5-30B NVFP4 with the DFlash2 drafter, context 1,048,576 (2 concurrent streams, INT8 KV; expanded from 440,128 to 630,240 after upstream merge #1 and to 1M with `#1990` window ring). Source reports: `report-llm-glimmer15-1catrt-swap-2026-12-20.md`, `report-llm-1catrt-glimmer-cvec-2026-12-20.md`, `report-llm-1catrt-glimmer-vision-port-2026-12-20.md` and `report-1catrt-upstream2-merge-2026-12-20.md`.
 
 | Check | Result |
 | --- | --- |
-| Decode (short / 4K / 16K prompts) | **164.6 / 123.0 / 109.1 tok/s** |
+| Decode (short / 4K / 16K prompts) | **185.1 / 123.0 / 109.1 tok/s** (short: median) |
 | Coding decode | **181.3 tok/s** |
 | Needle recall at a 300,871-token prompt | **PASS** (correct answer, no OOM) |
 | Refusal probe with cvec enabled | harmful prompts **3/3 answered** (baseline with cvec off: 3/3 refused); harmless prompts 3/3 answered |
