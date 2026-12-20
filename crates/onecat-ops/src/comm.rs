@@ -214,6 +214,68 @@ pub fn all_reduce_dma_fp16(
 }
 
 #[inline]
+pub fn p2p_exchange_dma_fp16(
+    comm: &Comm,
+    send_buf: DevicePtr,
+    peer_recv_buf: DeviceMutPtr,
+    count: usize,
+    stream: OnecatStream,
+) -> Result<()> {
+    check(unsafe {
+        ffi::onecat_comm_p2p_exchange_dma_fp16(
+            comm.raw(),
+            send_buf.as_ptr(),
+            peer_recv_buf.as_mut_ptr(),
+            count,
+            stream,
+        )
+    })?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn prefill_ar_sandwich_norm_cvec_fp16(
+    my_partial: DevicePtr,
+    peer_partial: DevicePtr,
+    residual_inout: DeviceMutPtr,
+    post_norm_weight: DevicePtr,
+    next_norm_weight: DevicePtr,
+    out_hidden: DeviceMutPtr,
+    cvec_dir: Option<DevicePtr>,
+    cvec_scale: f32,
+    post_eps: f32,
+    next_eps: f32,
+    post_gemma_style: bool,
+    next_gemma_style: bool,
+    num_tokens: i32,
+    hidden_size: i32,
+    stream: OnecatStream,
+) -> Result<()> {
+    let dir_ptr = cvec_dir.map_or(std::ptr::null(), |d| d.as_typed_ptr::<f32>());
+    check(unsafe {
+        ffi::onecat_prefill_ar_sandwich_norm_cvec_fp16(
+            my_partial.as_ptr(),
+            peer_partial.as_ptr(),
+            residual_inout.as_mut_ptr(),
+            post_norm_weight.as_ptr(),
+            next_norm_weight.as_ptr(),
+            out_hidden.as_mut_ptr(),
+            dir_ptr,
+            cvec_scale,
+            post_eps,
+            next_eps,
+            post_gemma_style,
+            next_gemma_style,
+            num_tokens,
+            hidden_size,
+            stream,
+        )
+    })?;
+    Ok(())
+}
+
+#[inline]
 pub fn broadcast(
     comm: &Comm,
     buf: DeviceMutPtr,

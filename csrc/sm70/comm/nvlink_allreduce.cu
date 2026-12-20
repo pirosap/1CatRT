@@ -1437,7 +1437,7 @@ extern "C" OnecatStatus onecat_comm_all_reduce_dma_fp16(
     const size_t half_u4 = half_elems >> 3;
 
     const uint64_t gen = g.dma_barrier.arrive_and_wait(2);
-    const int ev_slot = static_cast<int>(gen & 3u);
+    const int ev_slot = static_cast<int>(gen & (onecat::comm::P2PGroup::kDmaEvSlots - 1));
     const int st_slot = static_cast<int>(gen & 1u);
 
     g.dma_recv_ptrs[ev_slot][self] = rb_base + off;
@@ -1480,5 +1480,49 @@ extern "C" OnecatStatus onecat_comm_all_reduce_dma_fp16(
     // 4. Ensure peer's AG push into our recv_buf completed before returning.
     ONECAT_CUDA_CHECK(cudaStreamWaitEvent(cu_stream, g.dma_ag_ev[ev_slot][peer], 0));
   }
+  return ONECAT_OK;
+}
+
+extern "C" OnecatStatus onecat_comm_p2p_exchange_dma_fp16(
+    OnecatComm comm, const void* send_buf, void* peer_recv_buf, size_t count,
+    OnecatStream stream) {
+  if (!comm || (!send_buf && count > 0) || (!peer_recv_buf && count > 0)) {
+    onecat::detail::set_last_error("onecat_comm_p2p_exchange_dma_fp16: invalid arg");
+    return ONECAT_ERR_INVALID_ARG;
+  }
+  if (count == 0) {
+    return ONECAT_OK;
+  }
+  if (comm->backend != onecat::comm::CommBackend::LOCAL_P2P ||
+      !comm->p2p_group || !comm->p2p_group->all_p2p ||
+      comm->p2p_group->world_size != 2 || (count & 7u) != 0u ||
+      (((reinterpret_cast<uintptr_t>(send_buf) |
+         reinterpret_cast<uintptr_t>(peer_recv_buf)) & 15u) != 0u)) {
+    return ONECAT_ERR_UNSUPPORTED;
+  }
+
+  auto& g = *comm->p2p_group;
+  const int self = comm->rank;
+  const int peer = self ^ 1;
+  const int self_dev = comm->device_id;
+  const int peer_dev = g.device_ids[peer];
+  onecat::detail::ScopedDevice sd(self_dev);
+  ONECAT_CUDA_CHECK(sd.err);
+  cudaStream_t cu_stream = onecat::detail::unwrap_stream(stream);
+
+  const uint64_t gen = g.dma_barrier.arrive_and_wait(2);
+  const int ev_slot = static_cast<int>(gen & (onecat::comm::P2PGroup::kDmaEvSlots - 1));
+
+  g.dma_recv_ptrs[ev_slot][self] = peer_recv_buf;
+  ONECAT_CUDA_CHECK(cudaEventRecord(g.dma_ready_ev[ev_slot][self], cu_stream));
+  (void)g.dma_barrier.arrive_and_wait(2);
+
+  void* peer_dst = g.dma_recv_ptrs[ev_slot][peer];
+  ONECAT_CUDA_CHECK(cudaStreamWaitEvent(cu_stream, g.dma_ready_ev[ev_slot][peer], 0));
+  ONECAT_CUDA_CHECK(cudaMemcpyPeerAsync(
+      peer_dst, peer_dev, send_buf, self_dev, count * sizeof(__half), cu_stream));
+  ONECAT_CUDA_CHECK(cudaEventRecord(g.dma_ag_ev[ev_slot][self], cu_stream));
+  (void)g.dma_barrier.arrive_and_wait(2);
+  ONECAT_CUDA_CHECK(cudaStreamWaitEvent(cu_stream, g.dma_ag_ev[ev_slot][peer], 0));
   return ONECAT_OK;
 }

@@ -51,6 +51,24 @@ OnecatStatus onecat_comm_all_reduce_dma_fp16(OnecatComm comm,
                                              void* recv_buf, size_t count,
                                              OnecatStream stream);
 
+// Zero-SM 1-shot full-duplex TP2 hardware DMA exchange: copies `send_buf` (`count` FP16)
+// directly into peer's `peer_recv_buf` with 0 SMs touched (no mid-flight reduce kernel stall).
+OnecatStatus onecat_comm_p2p_exchange_dma_fp16(OnecatComm comm,
+                                               const void* send_buf,
+                                               void* peer_recv_buf,
+                                               size_t count,
+                                               OnecatStream stream);
+
+// Local prefill fused kernel: `x = fp16(my_partial + peer_partial)` -> post RMSNorm
+// -> residual add -> optional orthogonal cvec projection -> next RMSNorm (1 single pass).
+OnecatStatus onecat_prefill_ar_sandwich_norm_cvec_fp16(
+    const void* my_partial, const void* peer_partial, void* residual_inout,
+    const void* post_norm_weight, const void* next_norm_weight,
+    void* out_hidden, const float* cvec_dir, float cvec_scale,
+    float post_eps, float next_eps, bool post_gemma_style,
+    bool next_gemma_style, int32_t num_tokens, int32_t hidden_size,
+    OnecatStream stream);
+
 // Broadcast raw bytes from `root_rank` across peers (used by .1cw weight loader
 // for 100+ GB/s NVLink shared-weight replication).
 OnecatStatus onecat_comm_broadcast(OnecatComm comm, void* buf, size_t nbytes,

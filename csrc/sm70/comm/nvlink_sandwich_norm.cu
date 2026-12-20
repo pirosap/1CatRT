@@ -595,6 +595,139 @@ OnecatStatus launch_df_conv_rmsnorm_tp2_impl(
   ONECAT_CUDA_CHECK(cudaGetLastError());
   return ONECAT_OK;
 }
+template <bool HAS_PEER, bool HAS_CVEC>
+__global__ __launch_bounds__(1024, 1) void prefill_ar_sandwich_norm_cvec_fp16_kernel(
+    const __half* __restrict__ my_partial,
+    const __half* __restrict__ peer_partial,
+    __half* __restrict__ residual_inout,
+    const __half* __restrict__ post_norm_weight,
+    const __half* __restrict__ next_norm_weight,
+    __half* __restrict__ out_hidden,
+    const float* __restrict__ cvec_dir, float cvec_scale,
+    float post_eps, float next_eps, float post_bias, float next_bias,
+    int32_t num_tokens, int32_t hidden_size) {
+  __shared__ float warp_sums1[32];
+  __shared__ float warp_sums2[32];
+  __shared__ float warp_sums3[32];
+
+  const int32_t tok = static_cast<int32_t>(blockIdx.x);
+  if (tok >= num_tokens) return;
+  const int tid = static_cast<int>(threadIdx.x);
+  const int vec_h = hidden_size >> 3;
+  const float inv_h = 1.0f / static_cast<float>(hidden_size);
+  const size_t row_u4 = static_cast<size_t>(tok) * static_cast<size_t>(vec_h);
+
+  const uint4* my_v = reinterpret_cast<const uint4*>(my_partial) + row_u4;
+  const uint4* peer_v = HAS_PEER ? (reinterpret_cast<const uint4*>(peer_partial) + row_u4) : nullptr;
+  uint4* res_v = reinterpret_cast<uint4*>(residual_inout) + row_u4;
+  uint4* out_v = reinterpret_cast<uint4*>(out_hidden) + row_u4;
+  const uint4* post_w_v = reinterpret_cast<const uint4*>(post_norm_weight);
+  const uint4* next_w_v = reinterpret_cast<const uint4*>(next_norm_weight);
+  const float4* cvec_v = HAS_CVEC ? reinterpret_cast<const float4*>(cvec_dir) : nullptr;
+
+  if (vec_h <= static_cast<int>(blockDim.x)) {
+    uint4 x_u4{}, vr{}, vw{};
+    float sum_sq1 = 0.0f;
+    if (tid < vec_h) {
+      x_u4 = __ldg(my_v + tid);
+      if constexpr (HAS_PEER) {
+        x_u4 = ll_ar_sum2<true>(x_u4, __ldg(peer_v + tid));
+      }
+      sum_sq1 = sum_sq_u4(x_u4);
+      vr = res_v[tid];
+      vw = __ldg(post_w_v + tid);
+    }
+    const float tot1 = fast_block_reduce_sum(sum_sq1, warp_sums1);
+    const float inv_rms1 = rsqrtf(tot1 * inv_h + post_eps);
+
+    float sum_sq2 = 0.0f;
+    if constexpr (HAS_CVEC) {
+      float dot_val = 0.0f;
+      float4 d0{}, d1{};
+      if (tid < vec_h) {
+        const uint4 post_u4 = norm_scale_u4(x_u4, vw, inv_rms1, post_bias);
+        vw = __ldg(next_w_v + tid);
+        x_u4 = ll_ar_sum2<true>(vr, post_u4);
+        d0 = __ldg(cvec_v + (tid << 1));
+        d1 = __ldg(cvec_v + (tid << 1) + 1);
+        dot_val = sandwich_dot_u4_f4(x_u4, d0, d1);
+      }
+      const float tot_dot = fast_block_reduce_sum(dot_val, warp_sums3);
+      const float neg_alpha = -(cvec_scale * tot_dot);
+      if (tid < vec_h) {
+        x_u4 = sandwich_project_u4_f32_to_fp16(x_u4, d0, d1, neg_alpha);
+        res_v[tid] = x_u4;
+        sum_sq2 = sum_sq_u4(x_u4);
+      }
+    } else {
+      if (tid < vec_h) {
+        const uint4 post_u4 = norm_scale_u4(x_u4, vw, inv_rms1, post_bias);
+        vw = __ldg(next_w_v + tid);
+        x_u4 = ll_ar_sum2<true>(vr, post_u4);
+        res_v[tid] = x_u4;
+        sum_sq2 = sum_sq_u4(x_u4);
+      }
+    }
+    const float tot2 = fast_block_reduce_sum(sum_sq2, warp_sums2);
+    const float inv_rms2 = rsqrtf(tot2 * inv_h + next_eps);
+    if (tid < vec_h) {
+      out_v[tid] = norm_scale_u4(x_u4, vw, inv_rms2, next_bias);
+    }
+  }
+}
+
+OnecatStatus launch_prefill_ar_sandwich_norm_cvec_impl(
+    const void* my_partial, const void* peer_partial, void* residual_inout,
+    const void* post_norm_weight, const void* next_norm_weight,
+    void* out_hidden, const float* cvec_dir, float cvec_scale,
+    float post_eps, float next_eps, bool post_gemma_style,
+    bool next_gemma_style, int32_t num_tokens, int32_t hidden_size,
+    OnecatStream stream) {
+  if (!my_partial || !residual_inout || !post_norm_weight || !next_norm_weight ||
+      !out_hidden || num_tokens < 0 || hidden_size <= 0) {
+    onecat::detail::set_last_error("onecat_prefill_ar_sandwich_norm_cvec_fp16: invalid arg");
+    return ONECAT_ERR_INVALID_ARG;
+  }
+  if (num_tokens == 0) return ONECAT_OK;
+  if (hidden_size > 8192 || (hidden_size & 15) != 0) {
+    return ONECAT_ERR_UNSUPPORTED;
+  }
+  onecat::detail::ScopedDevice dev_guard(onecat::detail::unwrap_stream_device(stream));
+  if (dev_guard.err != cudaSuccess) {
+    return onecat::detail::check_cuda(
+        dev_guard.err, "onecat_prefill_ar_sandwich_norm_cvec_fp16(dev)");
+  }
+  cudaStream_t cu_stream = onecat::detail::unwrap_stream(stream);
+  const int32_t threads = choose_sandwich_norm_threads(hidden_size);
+  const float post_bias = post_gemma_style ? 1.0f : 0.0f;
+  const float next_bias = next_gemma_style ? 1.0f : 0.0f;
+  const bool has_peer = (peer_partial != nullptr);
+  const bool has_cvec = (cvec_dir != nullptr);
+
+#define LAUNCH_PF_SN(HP, HC)                                                   \
+  prefill_ar_sandwich_norm_cvec_fp16_kernel<HP, HC>                            \
+      <<<static_cast<unsigned int>(num_tokens),                                \
+         static_cast<unsigned int>(threads), 0, cu_stream>>>(                  \
+          static_cast<const __half*>(my_partial),                              \
+          static_cast<const __half*>(peer_partial),                            \
+          static_cast<__half*>(residual_inout),                                \
+          static_cast<const __half*>(post_norm_weight),                        \
+          static_cast<const __half*>(next_norm_weight),                        \
+          static_cast<__half*>(out_hidden), cvec_dir, cvec_scale,              \
+          post_eps, next_eps, post_bias, next_bias, num_tokens, hidden_size)
+
+  if (has_peer) {
+    if (has_cvec) LAUNCH_PF_SN(true, true);
+    else LAUNCH_PF_SN(true, false);
+  } else {
+    if (has_cvec) LAUNCH_PF_SN(false, true);
+    else LAUNCH_PF_SN(false, false);
+  }
+#undef LAUNCH_PF_SN
+  ONECAT_CUDA_CHECK(cudaGetLastError());
+  return ONECAT_OK;
+}
+
 }  // namespace
 
 void preload_comm_sandwich_norm_module(int world_size) {
@@ -641,4 +774,17 @@ extern "C" OnecatStatus onecat_comm_1stage_push_df_conv_rmsnorm_fp16(
     OnecatComm comm, const OnecatP2pArConvRmsNormDesc* desc,
     void* tmp_ar, OnecatStream stream) {
   return onecat::comm::launch_df_conv_rmsnorm_tp2_impl(comm, desc, tmp_ar, stream);
+}
+
+extern "C" OnecatStatus onecat_prefill_ar_sandwich_norm_cvec_fp16(
+    const void* my_partial, const void* peer_partial, void* residual_inout,
+    const void* post_norm_weight, const void* next_norm_weight,
+    void* out_hidden, const float* cvec_dir, float cvec_scale,
+    float post_eps, float next_eps, bool post_gemma_style,
+    bool next_gemma_style, int32_t num_tokens, int32_t hidden_size,
+    OnecatStream stream) {
+  return onecat::comm::launch_prefill_ar_sandwich_norm_cvec_impl(
+      my_partial, peer_partial, residual_inout, post_norm_weight,
+      next_norm_weight, out_hidden, cvec_dir, cvec_scale, post_eps, next_eps,
+      post_gemma_style, next_gemma_style, num_tokens, hidden_size, stream);
 }

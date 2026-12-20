@@ -6349,6 +6349,30 @@ unsafe extern "C" {
         count: usize,
         stream: OnecatStream,
     ) -> OnecatStatus;
+    pub fn onecat_comm_p2p_exchange_dma_fp16(
+        comm: OnecatComm,
+        send_buf: *const c_void,
+        peer_recv_buf: *mut c_void,
+        count: usize,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
+    pub fn onecat_prefill_ar_sandwich_norm_cvec_fp16(
+        my_partial: *const c_void,
+        peer_partial: *const c_void,
+        residual_inout: *mut c_void,
+        post_norm_weight: *const c_void,
+        next_norm_weight: *const c_void,
+        out_hidden: *mut c_void,
+        cvec_dir: *const f32,
+        cvec_scale: f32,
+        post_eps: f32,
+        next_eps: f32,
+        post_gemma_style: bool,
+        next_gemma_style: bool,
+        num_tokens: i32,
+        hidden_size: i32,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
     pub fn onecat_comm_broadcast(
         comm: OnecatComm,
         buf: *mut c_void,

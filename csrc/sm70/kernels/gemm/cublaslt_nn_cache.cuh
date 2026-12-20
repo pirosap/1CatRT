@@ -83,9 +83,19 @@ inline LtNnPlan build_lt_nn_plan(cublasLtHandle_t lt, size_t ws_bytes,
   static constexpr int kTilesBig[4] = {24, 20, 18, 17};
   static constexpr int kTilesMid[4] = {20, 17, 18, 24};
   static constexpr int kTilesSmall[4] = {18, 17, 20, 24};
+  auto wave_eff = [](int32_t m, int32_t n, int32_t tm, int32_t tn) -> float {
+    const int64_t ctas = static_cast<int64_t>((m + tm - 1) / tm) *
+                         static_cast<int64_t>((n + tn - 1) / tn);
+    const int64_t waves = (ctas + 79) / 80;
+    return static_cast<float>(ctas) / static_cast<float>(waves * 80);
+  };
+  const bool prefer_t20 = (m_lt >= 256 && m_lt <= 8192 && n_lt >= 128 &&
+                           wave_eff(m_lt, n_lt, 256, 128) < 0.82f &&
+                           wave_eff(m_lt, n_lt, 128, 128) >
+                               wave_eff(m_lt, n_lt, 256, 128) + 0.08f);
   const int* tile_order =
       (m_lt >= 256 && n_lt >= 128)
-          ? kTilesBig
+          ? (prefer_t20 ? kTilesMid : kTilesBig)
           : ((n_lt >= 128) ? kTilesMid : kTilesSmall);
   for (int ti = 0; ti < 4; ++ti) {
     const int tile_id = tile_order[ti];

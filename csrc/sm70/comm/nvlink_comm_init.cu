@@ -1304,7 +1304,7 @@ OnecatStatus onecat_comm_create_local_p2p(const OnecatSession* sessions,
       ONECAT_CUDA_CHECK(cudaEventCreateWithFlags(&group->fallback_done_ev[s][r],
                                                  cudaEventDisableTiming));
     }
-    for (int s = 0; s < 4; ++s) {
+    for (int s = 0; s < onecat::comm::P2PGroup::kDmaEvSlots; ++s) {
       ONECAT_CUDA_CHECK(cudaEventCreateWithFlags(&group->dma_ready_ev[s][r],
                                                  cudaEventDisableTiming));
       ONECAT_CUDA_CHECK(cudaEventCreateWithFlags(&group->dma_rs_ev[s][r],

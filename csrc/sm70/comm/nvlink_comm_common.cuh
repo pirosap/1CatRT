@@ -171,10 +171,11 @@ struct P2PGroup {
 
   // Hardware Copy-Engine DMA TP2 RS+AG coordination (4-slot pipelined overlap).
   CpuBarrier dma_barrier;
-  void* dma_recv_ptrs[4][kMaxP2PRanks] = {};
-  cudaEvent_t dma_ready_ev[4][kMaxP2PRanks] = {};
-  cudaEvent_t dma_rs_ev[4][kMaxP2PRanks] = {};
-  cudaEvent_t dma_ag_ev[4][kMaxP2PRanks] = {};
+  static constexpr int kDmaEvSlots = 16;
+  void* dma_recv_ptrs[kDmaEvSlots][kMaxP2PRanks] = {};
+  cudaEvent_t dma_ready_ev[kDmaEvSlots][kMaxP2PRanks] = {};
+  cudaEvent_t dma_rs_ev[kDmaEvSlots][kMaxP2PRanks] = {};
+  cudaEvent_t dma_ag_ev[kDmaEvSlots][kMaxP2PRanks] = {};
 
   // Broadcast coordination (parallel P2P cudaMemcpyPeerAsync over NVLink).
   CpuBarrier bcast_barrier;
@@ -238,7 +239,7 @@ struct P2PGroup {
         if (fallback_done_ev[s][r])
           (void)cudaEventDestroy(fallback_done_ev[s][r]);
       }
-      for (int s = 0; s < 4; ++s) {
+      for (int s = 0; s < kDmaEvSlots; ++s) {
         if (dma_ready_ev[s][r]) (void)cudaEventDestroy(dma_ready_ev[s][r]);
         if (dma_rs_ev[s][r]) (void)cudaEventDestroy(dma_rs_ev[s][r]);
         if (dma_ag_ev[s][r]) (void)cudaEventDestroy(dma_ag_ev[s][r]);
