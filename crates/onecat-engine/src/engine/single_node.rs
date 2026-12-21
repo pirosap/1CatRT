@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.0.0 — Single-Node TP1/TP2/TP4 CPU-GPU Async Overlap Coordinator Loop & Sleep/Wake.
 //
 // Overlaps Step N-1 CPU detokenization, SSE emission, non-zero TP rank ack draining,

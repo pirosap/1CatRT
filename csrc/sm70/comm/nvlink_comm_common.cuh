@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Modified by 1CatAI. Incorporated vLLM portions retain Apache-2.0. See NOTICE.
 // 1Cat-vLLM 2.0.0 — Internal shared NVLink P2P structs, PTX helpers & launchers (SM70).
 // SILICON HYGIENE: Zero local-memory spill (lmem == 0), <= 64 regs, 100% AOT sm_70.
 #pragma once

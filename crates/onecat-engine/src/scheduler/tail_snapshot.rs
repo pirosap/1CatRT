@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 //! Window snapshots at the end of an answer, for models whose only prefix state is the tail of
 //! their sliding-window layers (`snapshots_window_at_request_end` on the model family).
 //!

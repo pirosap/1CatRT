@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.0.0 — L2 Attention: Grouped GQA HMMA884 Split-K Decode/Verify
 // (head_dim = 64, 128; FP16 / INT8 / FP8 KV). Zero getenv, lmem == 0.
 

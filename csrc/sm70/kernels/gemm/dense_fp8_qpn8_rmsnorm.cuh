@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.3.0 — L2 GEMM: Fused In-SMEM RMSNorm + FP8-QPN8 HMMA884 (K=1280,
 // M<=8, single-out or multi-out e.g. `q_norm -> wq_b (+ idx.wq_b)`).
 // STRICT HYGIENE: Zero Torch / Python / getenv, lmem == 0 on SM70.

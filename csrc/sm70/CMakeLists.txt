@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-MITNC-1.0
+# Copyright (c) 2025-2026 1CatAI and contributors
 # 1CatRT 2.0.1 — Pure C++20 / CUDA 12.8 SM70 Build (Zero Torch, Zero Python).
 cmake_minimum_required(VERSION 3.20)
 

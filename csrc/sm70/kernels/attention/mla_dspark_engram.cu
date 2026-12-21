@@ -1,7 +1,7 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.0.0 — L2 Attention: DeepSeek-V4.1 DSpark5 Drafter, Markov Argmax,
 // C2 Rollback, Engram 264B Decode/Gate & Utility Kernels. Zero getenv, lmem == 0.
-
 #include "mla_common.cuh"
 #include "mla_dspark_generic.cuh"
 

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.0.0 — Bounded per-sequence Sliding-Window Attention (SWA) modulo-ring KV manager.
 //
 // Inkling-2-Mini has 40 SWA-1024 main visits + 2 SWA-1032 DSpark visits alongside 8+1 global visits.

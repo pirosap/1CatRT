@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.0.0 — Multi-Node Pipeline-Parallel (PP4 x TP4) Stage Coordinator & Worker.
 //
 // Coordinates TCP per-link ncclUniqueId rendezvous + full-duplex non-blocking step dispatch +

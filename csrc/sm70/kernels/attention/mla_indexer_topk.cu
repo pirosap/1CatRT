@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.3.0 — L2 Attention: Local Per-Rank 2-Pass FP16 Radix Top-K
 // (Multi-CTA Deadlock-Free Cooperative Path in mla_indexer_topk_mcta.cuh,
 // 1024-Thread Register-Cached Path, Streaming Prefill Fallback) and Exact

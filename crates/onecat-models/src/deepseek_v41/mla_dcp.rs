@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.3.0 — DeepSeek-V4.1 DCP-Sharded INT8 MLA Indexer (Mode A / Layer-20 Pruning Mode B)
 // and DCP-Sharded FP16 Window Ring + INT8 Group-64 MLA Attention + LSE/InvRoPE Combine.
 

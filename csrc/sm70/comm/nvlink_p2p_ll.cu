@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Modified by 1CatAI. Incorporated vLLM portions retain Apache-2.0. See NOTICE.
 // 1Cat-vLLM 2.0.0 — L1 Low-Latency NVLink P2P Collectives & TP4 Mailbox Primitives.
 //
 // Pure C++20 / CUDA 12.8 SM70 (zero libtorch, zero libpython, zero hot-path getenv()).

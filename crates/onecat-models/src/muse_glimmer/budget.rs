@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 //! How many paged KV blocks Muse-Glimmer gets once weights, drafter scratch and the ring are reserved.
 
 use anyhow::Result;

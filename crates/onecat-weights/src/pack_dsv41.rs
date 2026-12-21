@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.0.0 — Pure-Rust parallel streaming per-PP-stage `.1cw` v1 packer for DeepSeek-V4.1
 // (FP8 block-32 UE8M0->FP32 MLA + 4-stream mHC + compressor/indexer + 384 MXFP4 experts +
 // optional DSpark5 3-layer speculative drafter with BF16 Markov transition head).

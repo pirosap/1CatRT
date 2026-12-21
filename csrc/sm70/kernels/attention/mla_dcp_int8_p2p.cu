@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.3.0 — L2 Attention: Graph-Capturable Direct-P2P & Adaptive
 // Split-K 64-Head SM70 HMMA884 Flash-MLA Attention (TP4/DCP4 NVLink).
 // STRICT HYGIENE: Zero Torch / Python / getenv, lmem == 0 on SM70.

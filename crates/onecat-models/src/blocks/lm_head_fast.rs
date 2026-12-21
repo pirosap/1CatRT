@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.0.0 — Quantized & Hot-Vocab Fast-Path Methods for `UnifiedLmHead`.
 //
 // Houses SM70 `BoundedW8A8`, `HotVocabNvfp4` (QPN2-EX), `Qpn8Certify`, and `HotVocabQpn4`

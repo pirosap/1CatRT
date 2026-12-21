@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
+// Copyright (c) 2025-2026 1CatAI and contributors
 // 1Cat-vLLM 2.0.0 — Safe wrappers for SM70 FP16, FP8, NVFP4, INT8-QPN8, and INT4-QPN4 GEMM/repack ops.
 
 use std::ffi::c_void;

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Contributed by Peuqui. License header updated by 1CatAI. See NOTICE.
 // 1Cat-vLLM 2.0.0 — L1 SM count visible to a stream, shared by the NVLink fused-collective launchers.
 #include "comm/nvlink_comm_common.cuh"
 #include "runtime/internal.hpp"

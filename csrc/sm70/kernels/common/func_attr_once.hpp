@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Contributed by Peuqui. License header updated by 1CatAI. See NOTICE.
 // L0/L2 shared: a per-kernel function attribute, applied once per device.
 //
 // `cudaFuncSetAttribute` is a per-device setting that is only needed before the first launch of a
