@@ -437,7 +437,7 @@ fn strict_plan_enforces_sm70_clock_ecc_nvlink_and_config_guardrails() {
     cfg.block_size = 12;
     assert!(SM70ExecutionPlan::resolve(&cfg, &hw4, &model).is_err());
     cfg.block_size = 16;
-    cfg.mtp_steps = 8;
+    cfg.mtp_steps = 16;
     assert!(SM70ExecutionPlan::resolve(&cfg, &hw4, &model).is_err());
     cfg.mtp_steps = 0;
     let mut tiny_vram = full_mesh_v100s(2);

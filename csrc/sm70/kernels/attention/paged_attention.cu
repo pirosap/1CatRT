@@ -627,7 +627,9 @@ __global__ __launch_bounds__(256, 4) void flash_v100_splitk_combine_fp16_kernel(
       (static_cast<int64_t>(tok) * num_q_heads + q_head) * num_splits;
 
   int32_t eff_splits = num_splits;
-  if (seq_lens != nullptr && gqa_bm > 0) {
+  if (seq_lens != nullptr && gqa_bm != 0) {
+    const bool exact_bn32 = (gqa_bm < 0);
+    const int32_t bm = exact_bn32 ? (-gqa_bm) : gqa_bm;
     const int32_t seq = find_seq_for_token(tok, query_start_loc, num_seqs);
     const int32_t q_start = query_start_loc[seq];
     const int32_t q_len = query_start_loc[seq + 1] - q_start;
@@ -636,8 +638,8 @@ __global__ __launch_bounds__(256, 4) void flash_v100_splitk_combine_fp16_kernel(
     const int32_t num_group_queries = q_len * gqa_ratio;
     const int32_t qi = tok - q_start;
     const int32_t gq = qi * gqa_ratio + (q_head % gqa_ratio);
-    const int32_t q_tile_base = (gq / gqa_bm) * gqa_bm;
-    const int32_t gq_tile_end = min(num_group_queries, q_tile_base + gqa_bm);
+    const int32_t q_tile_base = (gq / bm) * bm;
+    const int32_t gq_tile_end = min(num_group_queries, q_tile_base + bm);
     const int32_t qi_min = q_tile_base / gqa_ratio;
     const int32_t qi_max = (gq_tile_end - 1) / gqa_ratio;
     const int32_t prefix_len = kv_len - q_len;
@@ -652,7 +654,9 @@ __global__ __launch_bounds__(256, 4) void flash_v100_splitk_combine_fp16_kernel(
       tile_kv_hi = min(kv_len, q_pos_max + sliding_window);
     }
     const int32_t total_kv = max(0, tile_kv_hi - tile_kv_lo);
-    eff_splits = flash_v100_2cta_active_splits(total_kv, num_splits);
+    eff_splits = exact_bn32
+                     ? min(num_splits, (total_kv + 31) >> 5)
+                     : flash_v100_2cta_active_splits(total_kv, num_splits);
   }
 
   float inv_denom = 0.0f;

@@ -80,8 +80,17 @@ __launch_bounds__(128, (kHeadDim <= 128) ? 3 : 2) void flash_v100_paged_gqa_deco
 
   const int32_t total_kv = max(0, tile_kv_hi - tile_kv_lo);
   const int32_t total_tiles = (total_kv + kBN - 1) / kBN;
-  const int32_t base_tiles = total_tiles / num_splits;
-  const int32_t rem_tiles = total_tiles - base_tiles * num_splits;
+  const int32_t active_splits = min(num_splits, total_tiles);
+
+  // Inactive splits exit immediately with zero HBM/L2 traffic; splitk_combine
+  // computes the exact same active_splits (via gqa_bm = -32) and skips sp >= active_splits.
+  if (split_idx >= active_splits && num_splits > 1) {
+    return;
+  }
+
+  const int32_t base_tiles =
+      (active_splits > 0) ? (total_tiles / active_splits) : 0;
+  const int32_t rem_tiles = total_tiles - base_tiles * active_splits;
   const int32_t sp_tile_begin =
       split_idx * base_tiles + min(split_idx, rem_tiles);
   const int32_t sp_tile_end =
@@ -104,12 +113,7 @@ __launch_bounds__(128, (kHeadDim <= 128) ? 3 : 2) void flash_v100_paged_gqa_deco
 
   if (sp_tile_begin >= sp_tile_end) {
     if (num_splits > 1) {
-      if (tid < kBM) {
-        const int64_t q_row = s_q_row[tid];
-        if (q_row >= 0) {
-          partial_lse[q_row * num_splits + split_idx] = -FLT_MAX;
-        }
-      }
+      return;
     } else {
       __syncthreads();
       constexpr int32_t kQCols8 = kHeadDim / 8;
@@ -609,8 +613,10 @@ OnecatStatus launch_paged_gqa_decode_impl(const OnecatPagedAttnDesc* desc,
     gate_applied = true;
     return onecat::paged_attn_detail::launch_splitk_combine_fp16(
         partial_o, partial_lse, static_cast<__half*>(desc->output), gate,
-        desc->num_tokens, desc->num_q_heads, kHeadDim, num_splits, nullptr,
-        nullptr, 0, 0, 0, false, 0, 1u, cu_stream);
+        desc->num_tokens, desc->num_q_heads, kHeadDim, num_splits,
+        desc->seq_lens, desc->query_start_loc, desc->num_seqs,
+        desc->num_kv_heads, desc->sliding_window, desc->is_causal, -32, 1u,
+        cu_stream);
   }
   return ONECAT_OK;
 }

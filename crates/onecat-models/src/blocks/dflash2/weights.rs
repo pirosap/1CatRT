@@ -189,10 +189,13 @@ impl SharedDFlash2Engine {
         let d_max_abs = sess.alloc_buffer(4)?;
         let use_nvfp4_draft = df_hidden >= 4096 && (df_hidden % 16) == 0;
         let fc = LinearWeight::resolve(arena, "dflash2.fc")?;
-        // Keep multi-layer tap fusion `fc` and tiny dynamic conv projections in INT8 QPN8
-        // to preserve ~100% of DFlash-2's BF16 draft acceptance rate while packing heavy
-        // attention/MLP weights (`qkv`, `o`, `gate_up`, `down`) to NVFP4 QPN2 (~2x faster).
-        let nvfp4_fc = None;
+        // Pack heavy 131 MB `fc` + attention/MLP weights to NVFP4 QPN2 (~2x faster HBM2),
+        // keeping only tiny dynamic conv projections (`attn_conv_proj`, `mlp_conv_proj`) in INT8 QPN8.
+        let nvfp4_fc = if use_nvfp4_draft {
+            pack_nvfp4_single(sess, &d_max_abs, &fc, 1.0, stream)?
+        } else {
+            None
+        };
         let m8_fc = if nvfp4_fc.is_some() {
             None
         } else {
