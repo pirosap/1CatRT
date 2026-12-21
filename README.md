@@ -43,7 +43,7 @@
 
 ## Fork notes
 
-This repository is a **fork** of [1CatAI/1CatRT](https://github.com/1CatAI/1CatRT) (Apache-2.0), maintained under **pirosap**. The public branch `pirosap/glimmer-vision-cvec` starts from official main [`2c1fdd7dd5edd9cb9912ad006eb70be787c5a74b`](https://github.com/1CatAI/1CatRT/commit/2c1fdd7dd5edd9cb9912ad006eb70be787c5a74b) and adds the three modifications below. The `main` branch tracks the official repository unchanged. `LICENSE` and `NOTICE` are kept as-is.
+This repository is a **fork** of [1CatAI/1CatRT](https://github.com/1CatAI/1CatRT) (Apache-2.0), maintained under **pirosap**. The public branch `pirosap/glimmer-vision-cvec` starts from official main [`2c1fdd7dd5edd9cb9912ad006eb70be787c5a74b`](https://github.com/1CatAI/1CatRT/commit/2c1fdd7dd5edd9cb9912ad006eb70be787c5a74b) and adds the four modifications below. The `main` branch tracks the official repository unchanged. `LICENSE` and `NOTICE` are kept as-is.
 
 ### 1. Muse-Glimmer 1.5 vision support (ported)
 
@@ -64,6 +64,16 @@ Provenance: the monitor UI layout and presentation were inspired by the monitor 
 Adds a self-contained, single-HTML sFNX-style monitor served at `GET /monitor` (with zero external CDN dependencies), paired with the existing `GET /v1/1cat/status` endpoint and a new auth-protected `GET /v1/1cat/monitor/hw` hardware-telemetry endpoint. It can be disabled at launch with `--no-monitor`. When `--api-key` authentication is enabled, the API key entered in the UI is stored only in tab-scoped `sessionStorage` and sent via the `Authorization` header (never passed in URL query parameters). Both light and dark themes use a blue palette (royal blue to ultramarine) to visually distinguish 1CatRT from sFNX (warm), Strata (green) and Project Maya (purple).
 
 Changed areas (8 files): `crates/onecat-serve/src/monitor.html`, `crates/onecat-serve/src/monitor.rs`, `crates/onecat-serve/src/lib.rs`, `crates/onecat-serve/src/ops_middleware.rs`, `crates/onecat-serve/src/ops_middleware_tests.rs` and `crates/onecat-cli/src/` (`cli_args.rs`, `cli_args_tests.rs`, `main.rs` for `--no-monitor`).
+
+### 4. Hardware-specific V100 PCIe P2P optimization (overview)
+
+Overview of hardware-specific performance optimizations tuned for **2 × Tesla V100-PCIE-32GB (PCIe Gen3 x8 direct P2P)** running **Muse-Glimmer 1.5 NVFP4 + DFlash-2 + cvec** without degrading output quality or 1M-context capacity. Behavior and performance on hardware configurations other than this target setup are **unverified**.
+
+- **Slice 1**: Verified PCIe P2P DirectPush with 1-stage fused AllReduce + SandwichNorm + in-register cvec (`onecat_comm_1stage_push_sandwich_norm_cvec_fp16`) and in-graph verify argmax.
+- **Slice 2**: Copy-Engine DMA AllReduce and NVFP4 dequant-once pipelined prefill.
+- **Slice 3**: `K=15` (`block_size=16`) unlock with Split-K GQA verify routing, fast multi-CTA `local_topk`, and hybrid NVFP4/INT8 DFlash-2 drafter.
+- **Slice 4**: 0-SM 1-shot full-duplex TP2 DMA exchange (`onecat_comm_p2p_exchange_dma_fp16`), fused prefill norm + cvec, causal split-attention overlap, and 384-aligned 80-SM wave optimization.
+- **Slice 5**: Exact GQA split-K combine pruning at full 240-CTA occupancy and NVFP4 packing of `dflash2.fc`.
 
 ### Usage
 
@@ -93,6 +103,11 @@ Test environment: 2 × Tesla V100 32 GB (TP2), Muse-Glimmer-1.5-30B NVFP4 with t
 | Needle recall at a 300,871-token prompt | **PASS** (correct answer, no OOM) |
 | Refusal probe with cvec enabled | harmful prompts **3/3 answered** (baseline with cvec off: 3/3 refused); harmless prompts 3/3 answered |
 | Vision and tool calling | **PASS** (image recognition and a `get_weather` tool call) |
+| Post-opt Short decode (p=189, c=256) | **132.1 → 158.2 tok/s** (Baseline → Final, **best of 2 runs**; same condition with `--max-concurrency 2 --kv-codec int8`, 1M ctx × 2 slots preserved; distinct prompt suite & statistic from median row above) |
+| Post-opt 4K decode (p=6742, c=128) | **379.7 → 521.3 tok/s** (Baseline → Final, best of 2 runs) |
+| Post-opt 4K prefill (p=6742) | **1,630.5 → 2,687.1 tok/s** (Baseline → Final, best of 2 runs) |
+| Post-opt 16K prefill (p=26452) | **1,496.1 → 2,361.0 tok/s** (Baseline → Final, best of 2 runs) |
+| Post-opt 32K prefill (p=52822) | **1,369.6 → 2,005.9 tok/s** (Baseline → Final, best of 2 runs) |
 
 ## Quick start
 
