@@ -7121,6 +7121,13 @@ crate::onecat_ffi_dispatch! {
         desc: *const OnecatCommSandwichNormDesc,
         stream: OnecatStream,
     ) -> OnecatStatus;
+    pub fn onecat_comm_1stage_push_sandwich_norm_cvec_fp16(
+        comm: OnecatComm,
+        desc: *const OnecatCommSandwichNormDesc,
+        cvec_dir: *const f32,
+        cvec_scale: f32,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
     pub fn onecat_comm_prefill_sandwich_norm_fp16(
         comm: OnecatComm,
         desc: *const OnecatCommSandwichNormDesc,
@@ -7171,6 +7178,12 @@ crate::onecat_ffi_dispatch! {
     pub fn onecat_p2p_ll_ar_conv_rmsnorm(
         handle: *mut c_void,
         desc: *const OnecatP2pArConvRmsNormDesc,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
+    pub fn onecat_comm_1stage_push_df_conv_rmsnorm_fp16(
+        comm: OnecatComm,
+        desc: *const OnecatP2pArConvRmsNormDesc,
+        tmp_ar: *mut c_void,
         stream: OnecatStream,
     ) -> OnecatStatus;
     pub fn onecat_p2p_ll_all_gather_cols_fp16(
@@ -8917,6 +8930,12 @@ crate::onecat_ffi_dispatch! {
     ) -> OnecatStatus;
     pub fn onecat_local_topk_fp16(
         desc: *const OnecatLocalTopkDesc,
+        stream: OnecatStream,
+    ) -> OnecatStatus;
+    pub fn onecat_local_topk_fast_fp16(
+        desc: *const OnecatLocalTopkDesc,
+        workspace: *mut c_void,
+        workspace_bytes: usize,
         stream: OnecatStream,
     ) -> OnecatStatus;
     pub fn onecat_tp_merge_topk_and_sample(

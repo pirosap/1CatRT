@@ -781,3 +781,45 @@ pub fn try_p2p_moe_route_sum_allreduce_fp32(
     check(st)?;
     Ok(true)
 }
+
+#[inline]
+pub fn push_1stage_sandwich_norm_cvec_fp16(
+    comm: &Comm,
+    desc: &OnecatCommSandwichNormDesc,
+    cvec_dir: DevicePtr,
+    cvec_scale: f32,
+    stream: OnecatStream,
+) -> Result<()> {
+    check(unsafe {
+        ffi::onecat_comm_1stage_push_sandwich_norm_cvec_fp16(
+            comm.raw(),
+            desc,
+            cvec_dir.as_typed_ptr::<f32>(),
+            cvec_scale,
+            stream,
+        )
+    })?;
+    Ok(())
+}
+
+#[inline]
+pub fn try_push_df_conv_rmsnorm_fp16(
+    comm: &Comm,
+    desc: &OnecatP2pArConvRmsNormDesc,
+    tmp_ar: DeviceMutPtr,
+    stream: OnecatStream,
+) -> Result<bool> {
+    let st = unsafe {
+        ffi::onecat_comm_1stage_push_df_conv_rmsnorm_fp16(
+            comm.raw(),
+            desc,
+            tmp_ar.as_mut_ptr(),
+            stream,
+        )
+    };
+    if st == ffi::OnecatStatus::ONECAT_ERR_UNSUPPORTED {
+        return Ok(false);
+    }
+    check(st)?;
+    Ok(true)
+}

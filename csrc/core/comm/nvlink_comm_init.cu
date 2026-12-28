@@ -1164,8 +1164,7 @@ OnecatStatus onecat_comm_create_local_p2p(const OnecatSession* sessions,
       : host_mapped                   ? ONECAT_COMM_TRANSPORT_PCIE_HOST_MAPPED
                                       : ONECAT_COMM_TRANSPORT_NCCL;
   const bool pcie_copy_default =
-      (resolved_transport == ONECAT_COMM_TRANSPORT_PCIE_HOST_MAPPED ||
-       resolved_transport == ONECAT_COMM_TRANSPORT_PCIE_DIRECT_P2P);
+      (resolved_transport == ONECAT_COMM_TRANSPORT_PCIE_HOST_MAPPED);
   const size_t flag_bytes =
       static_cast<size_t>(onecat::comm::kMaxBarrierBlocks) *
       static_cast<size_t>(onecat::comm::kMaxP2PRanks) * sizeof(uint32_t);
@@ -1174,7 +1173,7 @@ OnecatStatus onecat_comm_create_local_p2p(const OnecatSession* sessions,
   const size_t ll_ar_chans = (world_size == 8) ? 6u : static_cast<size_t>(world_size);
   const size_t ll_ar_slot_bytes = ll_ar_chans * onecat::comm::kLlArMaxBytes;
   const bool alloc_dev_comm = all_p2p || host_mapped || dual_island_p2p;
-  const bool alloc_push = is_nvlink_fast && (world_size == 2 || world_size == 4);
+  const bool alloc_push = (is_nvlink_fast || all_p2p) && (world_size == 2 || world_size == 4);
   const bool alloc_ll_ar = is_nvlink_fast && (world_size == 2 || world_size == 4 || world_size == 8);
   const bool alloc_top1x =
       alloc_dev_comm &&

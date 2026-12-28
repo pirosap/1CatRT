@@ -212,6 +212,10 @@ typedef struct OnecatCommSandwichNormDesc {
 OnecatStatus onecat_comm_1stage_push_sandwich_norm_fp16(
     OnecatComm comm, const OnecatCommSandwichNormDesc* desc, OnecatStream stream);
 
+OnecatStatus onecat_comm_1stage_push_sandwich_norm_cvec_fp16(
+    OnecatComm comm, const OnecatCommSandwichNormDesc* desc,
+    const float* cvec_dir, float cvec_scale, OnecatStream stream);
+
 // The same step for prompts of any length (full-mesh NVLink, 2 or 4 ranks):
 // every rank reads the peers' partial sums of its own ceil(num_tokens / ranks)
 // rows straight out of their `hidden_inout`, finishes them and writes them into
@@ -328,6 +332,12 @@ typedef struct OnecatP2pArConvRmsNormDesc {
 // `out_norm` must not lie over `partial`: a row also reads the one before it.
 OnecatStatus onecat_p2p_ll_ar_conv_rmsnorm(
     void* handle, const OnecatP2pArConvRmsNormDesc* desc, OnecatStream stream);
+
+// 1-stage sentinel-push TP2 P2P AllReduce + DFlash-2 grouped causal conv (taps=2, group=16)
+// + BF16-RNE FP32 residual update + RMSNorm for arbitrary H <= 8192 (e.g. H=6656).
+OnecatStatus onecat_comm_1stage_push_df_conv_rmsnorm_fp16(
+    OnecatComm comm, const OnecatP2pArConvRmsNormDesc* desc,
+    void* tmp_ar, OnecatStream stream);
 
 OnecatStatus onecat_p2p_ll_all_gather_cols_fp16(
     void* handle, const void* local_in, void* out_full, int32_t num_rows,

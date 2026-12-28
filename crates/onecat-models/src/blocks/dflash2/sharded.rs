@@ -149,6 +149,7 @@ impl SharedDFlash2Engine {
         if !sh.conv_proj_is_n_sharded || tp <= 1 {
             return linear_forward_m8_or_fast(
                 proj,
+                None,
                 packed,
                 sess,
                 DevicePtr::from_buf(&self.d_draft_hidden),
@@ -166,6 +167,7 @@ impl SharedDFlash2Engine {
         let count = (num_tokens as usize) * (n_local as usize);
         linear_forward_m8_or_fast(
             proj,
+            None,
             packed,
             sess,
             DevicePtr::from_buf(&self.d_draft_hidden),
@@ -542,6 +544,7 @@ impl DFlash2Shared {
         };
         linear_forward_m8_or_fast(
             &self.fc,
+            self.nvfp4_fc.as_ref(),
             m8_fc,
             sess,
             DevicePtr::from_buf(scratch.d_aux_cat),

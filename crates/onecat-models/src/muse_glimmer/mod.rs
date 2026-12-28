@@ -48,7 +48,7 @@ pub use self::types::muse_glimmer_spec_widths_for_bucket;
 use self::types::{MuseGlimmerLayerWeights, MuseGlimmerScratch, MuseGlimmerShared, StepPtrs};
 
 const FP16_ONE_BITS: u16 = 0x3C00;
-const DFLASH2_MAX_STEPS_CAP: usize = 7;
+const DFLASH2_MAX_STEPS_CAP: usize = 15;
 
 pub struct MuseGlimmerRank {
     shared: Arc<MuseGlimmerShared>,
@@ -493,8 +493,10 @@ impl MuseGlimmerRank {
             df.tree = trees::alloc(sess, df, &layers, &kv_arena, swa_ring.as_ref(), tp, stream)?;
         }
         ops_mem::stream_sync(stream)?;
-        let use_direct_push =
-            plan.accel.comm.policy == CommAccelPolicy::DirectPushArRmsNorm && tp > 1;
+        let use_direct_push = matches!(
+            plan.accel.comm.policy,
+            CommAccelPolicy::DirectPushArRmsNorm | CommAccelPolicy::PcieLl
+        ) && tp > 1;
         let softmax_scale = meta.qk_scale_factor / (head_dim as f32).sqrt();
         if rank == 0 {
             info!(
