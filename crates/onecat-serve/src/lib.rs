@@ -25,6 +25,7 @@ mod media_parse;
 pub mod media_policy;
 pub mod metrics;
 mod metrics_spec;
+pub mod monitor;
 pub mod openai;
 mod openai_completion_stream;
 mod openai_multi_stream;
@@ -123,6 +124,7 @@ pub struct ServeState {
     pub parser_family: ParserFamily,
     pub metrics: Arc<ServeMetrics>,
     pub ops: Arc<OpsState>,
+    pub monitor_hw: Option<Arc<monitor::MonitorHwSampler>>,
     pub vision_meta: VisionModelMetadata,
     pub audio_tower: Option<audio_tower_worker::AudioTowerHandle>,
     pictures: Arc<vision_input::PictureCache>,
@@ -227,6 +229,13 @@ impl ServeState {
             OpsState::new(ops_cfg, Arc::clone(&metrics)).with_engine_alive_probe(alive_probe),
         );
         ops.set_sleeping(engine.is_sleeping());
+        let created_unix = unix_now();
+        let monitor_hw = ops.config.enable_monitor.then(|| {
+            Arc::new(monitor::MonitorHwSampler::new(
+                engine.plan().devices.clone(),
+                created_unix,
+            ))
+        });
         info!(
             model = %served_name,
             family = family_str,
@@ -249,11 +258,12 @@ impl ServeState {
             parser_family,
             metrics,
             ops,
+            monitor_hw,
             vision_meta,
             audio_tower,
             pictures: Arc::default(),
             http_client,
-            created_unix: unix_now(),
+            created_unix,
             default_sampling,
             close_think_token,
             open_think_token,
@@ -343,7 +353,7 @@ impl ServeState {
 
 pub fn build_router_from_state(state: ServeState) -> Router {
     let ops = Arc::clone(&state.ops);
-    let router = Router::new()
+    let mut router = Router::new()
         .route("/health", get(health_handler))
         .route("/ready", get(ready_handler))
         .route("/v1/models", get(models_handler))
@@ -380,7 +390,14 @@ pub fn build_router_from_state(state: ServeState) -> Router {
             post(lora_api::unload_lora_adapter_handler),
         )
         .route("/tokenize", post(tokenize_handler))
-        .route("/metrics", get(metrics_handler))
+        .route("/metrics", get(metrics_handler));
+    if ops.config.enable_monitor {
+        router = router
+            .route("/monitor", get(monitor::monitor_html_handler))
+            .route("/monitor/", get(monitor::monitor_html_handler))
+            .route("/v1/1cat/monitor/hw", get(monitor::monitor_hw_handler));
+    }
+    let router = router
         .with_state(state.clone())
         .merge(pd_api::pd_routes(state.clone()))
         .layer(axum::middleware::from_fn_with_state(

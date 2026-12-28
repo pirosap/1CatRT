@@ -71,6 +71,8 @@ pub struct ServeOpsConfig {
     pub pd_min_prompt_tokens: usize,
     /// Optional native GPU AudioTower + ASR/TTS bridge configuration for `/v1/realtime`.
     pub audio_bridge: crate::realtime_audio::AudioBridgeConfig,
+    /// Enable the built-in web monitor UI (`/monitor`) and lazy hardware probe (`/v1/1cat/monitor/hw`).
+    pub enable_monitor: bool,
 }
 
 impl Default for ServeOpsConfig {
@@ -91,6 +93,7 @@ impl Default for ServeOpsConfig {
             pd_prefill_peers: Vec::new(),
             pd_min_prompt_tokens: 0,
             audio_bridge: crate::realtime_audio::AudioBridgeConfig::default(),
+            enable_monitor: true,
         }
     }
 }
@@ -357,7 +360,10 @@ async fn wait_for_os_signal() {
 }
 
 fn is_ops_exempt_path(path: &str) -> bool {
-    matches!(path, "/health" | "/ready" | "/metrics" | "/v1/radix_digest")
+    matches!(
+        path,
+        "/health" | "/ready" | "/metrics" | "/v1/radix_digest" | "/monitor" | "/monitor/"
+    )
 }
 
 fn is_sleep_control_path(path: &str) -> bool {
@@ -599,6 +605,7 @@ async fn ops_guard_middleware(
     let status_probe = matches!(
         path.as_str(),
         "/v1/1cat/status"
+            | "/v1/1cat/monitor/hw"
             | "/v1/sm70/acceleration"
             | "/v1/internal/pd/handshake"
             | "/v1/internal/pd/send"

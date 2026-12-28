@@ -35,7 +35,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use onecat_models::PoolingStrategy;
-use onecat_ops::{Comm, Session, SmPartition, query_backend_info, verify_abi_version};
+use onecat_ops::{
+    Comm, Session, SmPartition, probe_all_devices, query_backend_info, verify_abi_version,
+};
+use onecat_weights::ControlVectorHost;
 use onecat_plan::{
     BackendCapabilities, EngineConfig, ModelConfig, PdRole, SM70ExecutionPlan,
     SchedulerPolicyConfig, SpecAccelPolicy,
@@ -103,6 +106,14 @@ impl OnecatEngine {
     pub fn start_with_scheduler_config(
         config: EngineConfig,
         scheduler_policy: SchedulerPolicyConfig,
+    ) -> Result<Self> {
+        Self::start_with_options(config, scheduler_policy, None)
+    }
+
+    pub fn start_with_options(
+        config: EngineConfig,
+        scheduler_policy: SchedulerPolicyConfig,
+        control_vector: Option<Arc<ControlVectorHost>>,
     ) -> Result<Self> {
         let t_total = Instant::now();
         let t_boot = Instant::now();
@@ -253,6 +264,7 @@ impl OnecatEngine {
             let cfg_clone = config.clone();
             let model_cfg_clone = model_cfg.clone();
             let plan_clone = plan.clone();
+            let cvec_clone = control_vector.clone();
             let barrier_clone = Arc::clone(&graph_barrier);
             let init_failed_clone = Arc::clone(&init_failed);
             let limit_clone = Arc::clone(&spec_batch_limit);
@@ -276,6 +288,7 @@ impl OnecatEngine {
                         cfg_clone,
                         model_cfg_clone,
                         plan_clone,
+                        cvec_clone,
                         barrier_clone,
                         init_failed_clone,
                         limit_clone,

@@ -452,6 +452,8 @@ async fn main() -> Result<()> {
             lora,
             pd_prefill,
             pd_min_prompt,
+            no_monitor,
+            cvec,
             scheduler,
         } => {
             // Stage 0 serves HTTP. It takes the port before any weight is read, so that a port
@@ -566,9 +568,14 @@ async fn main() -> Result<()> {
                 allowed_local_media_path,
                 allow_private_media_urls,
             );
-            let engine = Arc::new(OnecatEngine::start_with_scheduler_config(
+            let control_vector = match cvec.into_spec()? {
+                Some(spec) => Some(Arc::new(onecat_weights::ControlVectorHost::load_gguf(&spec)?)),
+                None => None,
+            };
+            let engine = Arc::new(OnecatEngine::start_with_options(
                 cfg,
                 sched_policy,
+                control_vector,
             )?);
             for (lora_name, lora_path) in &startup_loras {
                 let info = engine.load_lora_adapter(lora_name, lora_path)?;
@@ -604,6 +611,7 @@ async fn main() -> Result<()> {
                 pd_prefill_peers: pd_prefill,
                 pd_min_prompt_tokens: pd_min_prompt,
                 audio_bridge: audio.into_bridge_config(),
+                enable_monitor: !no_monitor,
                 ..onecat_serve::ServeOpsConfig::default()
             };
             let reserved_port = reserved_port.context("only stage 0 serves HTTP")?;

@@ -32,7 +32,7 @@ use crate::blocks::dense_ops::{
 };
 use crate::blocks::dflash2::DFlash2Shared;
 use crate::blocks::lora::{LayerLora, LoraPool};
-use crate::blocks::{LayerCancelPacer, PagedKvArena, StepCancelContext, require_comm};
+use crate::blocks::{GpuControlVector, LayerCancelPacer, PagedKvArena, StepCancelContext, require_comm};
 
 use super::attention::{StepShape, write_kv_and_attend};
 use super::two_part::{StagedParts, run_layers_in_two_parts};
@@ -58,6 +58,7 @@ pub(super) fn forward_backbone(
     vision: Option<&mut super::vision::MuseGlimmerVisionState>,
     two_part: Option<&StagedParts>,
     lora: Option<&LoraPool>,
+    cvec: Option<&GpuControlVector>,
 ) -> Result<bool> {
     if num_tokens <= 0 || num_seqs <= 0 {
         return Ok(true);
@@ -70,7 +71,7 @@ pub(super) fn forward_backbone(
     let ws_ptr = DeviceMutPtr::from_buf(&sc.d_workspace);
     let ws_bytes = sc.d_workspace.len();
     // Decided once a pass: both kinds of sandwich norm cannot share one residual.
-    let split_rows = splits_rows(
+    let split_rows = cvec.is_none() && splits_rows(
         sh.tp_size,
         comm.is_some_and(Comm::has_nvlink_p2p),
         num_tokens as usize,
@@ -287,6 +288,7 @@ pub(super) fn forward_backbone(
         } else {
             (sh.final_norm, false, false)
         };
+        let cvec_dir = cvec.and_then(|cv| cv.dir_for_layer(i));
         hidden_k16_valid = ar_sandwich_norm(
             comm,
             sh.tp_size,
@@ -299,10 +301,25 @@ pub(super) fn forward_backbone(
             num_tokens,
             h,
             did_mlp_dp,
-            want_next_k16,
+            want_next_k16 && cvec_dir.is_none(),
             split_rows,
             stream,
         )?;
+        if let (Some(cv), Some(dir_ptr)) = (cvec, cvec_dir) {
+            ops_norm::cvec_project_rms_norm_fp16(
+                DeviceMutPtr::from_buf(&sc.d_residual),
+                dir_ptr,
+                next_norm,
+                DeviceMutPtr::from_buf(&sc.d_hidden),
+                num_tokens,
+                h,
+                cv.scale(),
+                pre_eps,
+                next_gemma,
+                stream,
+            )?;
+            hidden_k16_valid = false;
+        }
 
         // 2g. Tap post-layer residual stream for DFlash-2 when layer `i` is in `target_layer_ids`.
         if let (Some(df_sh), Some(taps)) = (df_shared, df_aux_taps) {

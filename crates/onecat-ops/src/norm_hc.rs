@@ -545,3 +545,34 @@ pub fn norm_f32_to_f16(
     })?;
     Ok(())
 }
+
+/// Runtime control vector orthogonal projection removal (`--cvec-mode project`),
+/// optionally fused with recomputing next-layer / final RMSNorm.
+#[allow(clippy::too_many_arguments)]
+pub fn cvec_project_rms_norm_fp16(
+    residual_inout: DeviceMutPtr,
+    direction_f32: DevicePtr,
+    norm_weight: DevicePtr,
+    norm_output: DeviceMutPtr,
+    num_tokens: i32,
+    hidden_size: i32,
+    scale: f32,
+    eps: f32,
+    gemma_style: bool,
+    stream: OnecatStream,
+) -> Result<()> {
+    Ok(check(unsafe {
+        ffi::onecat_cvec_project_rms_norm_fp16(
+            residual_inout.as_mut_ptr(),
+            direction_f32.as_typed_ptr::<f32>(),
+            norm_weight.as_ptr(),
+            norm_output.as_mut_ptr(),
+            num_tokens,
+            hidden_size,
+            scale,
+            eps,
+            gemma_style,
+            stream,
+        )
+    })?)
+}

@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use tracing::info;
 
 use crate::auto_pack::PackSummary;
+use crate::hf_fp8::emit_fp8_fused_projections;
 use crate::hf_linear::{
     LinearFmt, RankCtx, ShardMode, detect_linear_fmt, emit_fp16_tensor, emit_fused_gate_up,
     emit_nvfp4_pair, emit_sharded_linear, has_linear, resolve_nvfp4_keys, slice_2d_for_rank,
@@ -418,6 +419,9 @@ fn emit_fused_qkvg(
             common,
             ctx.prepack_qpn2,
         );
+    }
+    if fmts.iter().all(|f| matches!(f, LinearFmt::Fp8Block)) {
+        return emit_fp8_fused_projections(writer, src, &parts, dst_prefix, ctx);
     }
     let (mut bufs, mut rows, mut k_cols) = (Vec::new(), 0usize, 0usize);
     for (pfx, mode, kv) in parts {

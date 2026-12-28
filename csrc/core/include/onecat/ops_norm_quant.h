@@ -697,6 +697,13 @@ OnecatStatus onecat_norm_damp_gate_exit_fp16(const OnecatDampGateDesc* desc,
 OnecatStatus onecat_norm_f32_to_f16(const float* src_fp32, void* dst_fp16,
                                     int64_t numel, OnecatStream stream);
 
+// Control vector projection removal (`--cvec-mode project`) fused with optional
+// next-layer RMSNorm.
+OnecatStatus onecat_cvec_project_rms_norm_fp16(
+    void* residual_inout, const float* direction, const void* norm_weight,
+    void* norm_output, int32_t num_tokens, int32_t hidden_size, float scale,
+    float eps, bool gemma_style, OnecatStream stream);
+
 #ifdef __cplusplus
 }
 #endif

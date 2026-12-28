@@ -6,6 +6,7 @@
 
 pub mod auto_pack;
 pub mod cache;
+pub mod cvec;
 pub mod format;
 mod fp8_block128;
 pub mod gguf;
@@ -64,6 +65,7 @@ pub use auto_pack::{
     resolve_or_prepare_pack_dir, resolve_or_prepare_pack_dir_with_options,
 };
 pub use cache::{PackCache, PackCacheKey, TempPackDir};
+pub use cvec::{ControlVectorHost, ControlVectorMode, ControlVectorSpec};
 pub use format::{
     ONECW_DATA_ALIGN, ONECW_FLAG_QPN2_PREPACKED, ONECW_FLAG_REPLICATED_OMITTED, ONECW_HEADER_BYTES,
     ONECW_MAGIC, ONECW_TENSOR_ALIGN, ONECW_VERSION, OnecwHeader, OnecwManifest, OnecwTensorMeta,

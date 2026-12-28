@@ -245,6 +245,7 @@ impl MuseGlimmerRank {
             None,
             None,
             None,
+            self.cvec.as_ref(),
         )?;
         if self.lm_head.can_capture_argmax(comm) {
             self.run_verify_greedy_argmax(
@@ -376,6 +377,7 @@ impl MuseGlimmerRank {
                 None,
                 None,
                 None,
+                self.cvec.as_ref(),
             )?;
         }
 

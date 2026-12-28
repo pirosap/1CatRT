@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use onecat_weights::{ControlVectorMode, ControlVectorSpec};
 use onecat_plan::{
     DEFAULT_PREFIX_STATE_VRAM_RATIO, DEFAULT_SCHEDULE_CONSERVATIVENESS, HybridCheckpointLevelKind,
     PdRole, QsaIndexMode, RadixEvictionPolicyKind, SchedulePolicyKind, SchedulerPolicyConfig,
@@ -134,6 +135,51 @@ impl SchedulerCliArgs {
         };
         cfg.validate()?;
         Ok(cfg)
+    }
+}
+
+#[derive(clap::Args, Debug, Clone, Default)]
+pub(crate) struct ControlVectorCliArgs {
+    /// Path to a llama.cpp-compatible GGUF control vector file (`direction.<layer>`).
+    #[arg(long, alias = "cvec", value_name = "PATH")]
+    pub(crate) control_vector: Option<PathBuf>,
+    /// Control vector application mode (`project`: `h -= scale * (h . v) * v`).
+    #[arg(long, default_value = "project", value_name = "MODE")]
+    pub(crate) cvec_mode: String,
+    /// Projection scale `s` applied in `h -= s * (h . v) * v` (default: 1.0).
+    #[arg(long, alias = "cvec-scale", default_value_t = 1.0, allow_hyphen_values = true)]
+    pub(crate) control_vector_scale: f32,
+    /// Inclusive decoder layer index range `START END` (default: all layers present in the GGUF).
+    #[arg(long, alias = "cvec-layer-range", num_args = 2, value_names = ["START", "END"])]
+    pub(crate) control_vector_layer_range: Option<Vec<usize>>,
+}
+
+impl ControlVectorCliArgs {
+    pub(crate) fn into_spec(self) -> anyhow::Result<Option<ControlVectorSpec>> {
+        let Some(path) = self.control_vector else {
+            return Ok(None);
+        };
+        let mode = ControlVectorMode::parse_str(&self.cvec_mode)?;
+        anyhow::ensure!(
+            self.control_vector_scale.is_finite(),
+            "--control-vector-scale must be finite (got {})",
+            self.control_vector_scale
+        );
+        let (layer_start, layer_end) = match self.control_vector_layer_range {
+            Some(range) => {
+                anyhow::ensure!(range.len() == 2, "--control-vector-layer-range requires 2 integers: START END");
+                anyhow::ensure!(range[0] <= range[1], "--control-vector-layer-range START must be <= END");
+                (Some(range[0]), Some(range[1]))
+            }
+            None => (None, None),
+        };
+        Ok(Some(ControlVectorSpec {
+            path,
+            mode,
+            scale: self.control_vector_scale,
+            layer_start,
+            layer_end,
+        }))
     }
 }
 
@@ -642,6 +688,11 @@ pub(crate) enum Commands {
         /// Minimum prompt tokens to offload to remote Prefill in `--pd-role decode` mode (default: 0 = all).
         #[arg(long, default_value_t = 0)]
         pd_min_prompt: usize,
+        /// Disable the built-in `/monitor` web dashboard and `/v1/1cat/monitor/hw` endpoint.
+        #[arg(long)]
+        no_monitor: bool,
+        #[command(flatten)]
+        cvec: ControlVectorCliArgs,
         #[command(flatten)]
         scheduler: SchedulerCliArgs,
     },

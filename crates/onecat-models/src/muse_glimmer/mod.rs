@@ -30,13 +30,14 @@ use serde_json::Value;
 use tracing::info;
 
 use crate::LinearWeight;
+use crate::blocks::dense_ops::prepack_fp8_qpn8_in_place;
 use crate::blocks::dflash2::{
     DFlash2DraftHeadMode, DFlash2DraftRing, DFlash2HostConfig, DFlash2Meta, DFlash2Rope,
     SharedDFlash2Engine, detect_dflash2_meta, spec_batch_cap,
 };
 use crate::blocks::lora::LoraPool;
 use crate::blocks::{
-    ForwardOutcome, LmHeadConfig, LmHeadWeight, PagedKvArena, StepCancelContext, StepDeviceStaging,
+    ForwardOutcome, GpuControlVector, LmHeadConfig, LmHeadWeight, PagedKvArena, StepCancelContext, StepDeviceStaging,
     StepStagingConfig, TwoPartMetaBuf, UnifiedLmHead, resolve_max_batch,
 };
 use crate::inkling2::swa_ring::SwaRingManager;
@@ -70,6 +71,7 @@ pub struct MuseGlimmerRank {
     vision: Option<self::vision::MuseGlimmerVisionState>,
     /// PEFT adapters in FP16 beside the weights, chosen by request.
     lora: LoraPool,
+    cvec: Option<GpuControlVector>,
 }
 
 impl MuseGlimmerRank {
@@ -243,6 +245,33 @@ impl MuseGlimmerRank {
             workspace_bytes,
             stream,
         )?;
+
+        let mut fp8_qpn8_weights = 0usize;
+        for layer in &mut layers {
+            fp8_qpn8_weights += usize::from(prepack_fp8_qpn8_in_place(
+                &mut layer.qkvg_proj,
+                &scratch.d_workspace,
+                stream,
+            )?);
+            fp8_qpn8_weights += usize::from(prepack_fp8_qpn8_in_place(
+                &mut layer.o_proj,
+                &scratch.d_workspace,
+                stream,
+            )?);
+            fp8_qpn8_weights += usize::from(prepack_fp8_qpn8_in_place(
+                &mut layer.mlp_gate_up_proj,
+                &scratch.d_workspace,
+                stream,
+            )?);
+            fp8_qpn8_weights += usize::from(prepack_fp8_qpn8_in_place(
+                &mut layer.mlp_down_proj,
+                &scratch.d_workspace,
+                stream,
+            )?);
+        }
+        if fp8_qpn8_weights > 0 {
+            ops_mem::stream_sync(stream)?;
+        }
 
         let d_ones_h = sess.alloc_buffer((hidden_size as usize) * 2)?;
         d_ones_h.copy_from_host_slice(&vec![FP16_ONE_BITS; hidden_size as usize], stream)?;
@@ -477,6 +506,7 @@ impl MuseGlimmerRank {
                 local_q_heads,
                 local_kv_heads,
                 nvfp4 = meta.is_nvfp4,
+                fp8_qpn8_weights,
                 direct_push = use_direct_push,
                 usable_kv_blocks = kv_arena.usable_blocks,
                 graph_max_kv_len,
@@ -537,6 +567,7 @@ impl MuseGlimmerRank {
             num_prefix_state_slots,
             df_tails,
             vision,
+            cvec: None,
         })
     }
 
@@ -669,6 +700,7 @@ impl MuseGlimmerRank {
             self.vision.as_mut(),
             two_part.as_ref(),
             Some(&self.lora),
+            self.cvec.as_ref(),
         )?;
         if !completed {
             return Ok(ForwardOutcome::Aborted);

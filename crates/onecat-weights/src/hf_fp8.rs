@@ -337,6 +337,146 @@ pub(crate) fn emit_fp8_fused_gate_up(
     }
 }
 
+/// Emits a fused row-concatenated FP8 projection across arbitrary column/KV-column parts
+/// (e.g. Muse-Glimmer 4-way `[q, gate, k, v]`), falling back to exact FP16 dequantization only
+/// when block scales cannot align uniformly across all parts on the target rank.
+pub(crate) fn emit_fp8_fused_projections(
+    writer: &mut OnecwWriter,
+    src: &dyn WeightSource,
+    parts: &[(&str, ShardMode, Option<usize>)],
+    canonical_prefix: &str,
+    ctx: RankCtx,
+) -> Result<()> {
+    if parts.is_empty() {
+        bail!("emit_fp8_fused_projections called with empty parts for '{canonical_prefix}'");
+    }
+    struct PartInfo<'a> {
+        w_key: String,
+        s_key: String,
+        w_meta: &'a SourceTensorMeta,
+        s_meta: &'a SourceTensorMeta,
+        w_rows: usize,
+        w_cols: usize,
+        s_rows: usize,
+        s_cols: usize,
+        bn: usize,
+        bk: usize,
+        mode: ShardMode,
+        kv_heads: Option<usize>,
+    }
+    let mut infos = Vec::with_capacity(parts.len());
+    for &(pfx, mode, kv_heads) in parts {
+        let w_key = format!("{pfx}.weight");
+        let s_key = resolve_fp8_scale_key(src, pfx)?;
+        let w_meta = src
+            .meta(&w_key)
+            .ok_or_else(|| anyhow::anyhow!("missing FP8 weight '{w_key}'"))?;
+        if w_meta.shape.len() != 2 {
+            bail!(
+                "expected 2D FP8 weight '{w_key}' (dtype={:?}), got {:?}",
+                w_meta.dtype,
+                w_meta.shape
+            );
+        }
+        let s_meta = src
+            .meta(&s_key)
+            .ok_or_else(|| anyhow::anyhow!("missing FP8 scale '{s_key}'"))?;
+        let (w_rows, w_cols) = (w_meta.shape[0], w_meta.shape[1]);
+        let (s_rows, s_cols) = fp8_scale_dims(s_meta, &s_key)?;
+        let bn = infer_fp8_block_size(w_rows, s_rows);
+        let bk = infer_fp8_block_size(w_cols, s_cols);
+        infos.push(PartInfo {
+            w_key,
+            s_key,
+            w_meta,
+            s_meta,
+            w_rows,
+            w_cols,
+            s_rows,
+            s_cols,
+            bn,
+            bk,
+            mode,
+            kv_heads,
+        });
+    }
+
+    let p0 = &infos[0];
+    let bn0 = p0.bn;
+    let bk0 = p0.bk;
+    let can_pre_fuse = infos.iter().all(|p| {
+        p.w_meta.dtype == p0.w_meta.dtype
+            && p.w_cols == p0.w_cols
+            && p.s_cols == p0.s_cols
+            && p.bk == bk0
+            && p.bn == bn0
+            && p.w_rows == p.s_rows * bn0
+            && can_slice_fp8_scale(
+                &p.s_key, p.w_rows, p.w_cols, p.s_rows, p.s_cols, p.mode, ctx, p.kv_heads,
+            )
+    });
+
+    if can_pre_fuse {
+        let mut w_bufs = Vec::with_capacity(infos.len());
+        let mut s_bufs = Vec::with_capacity(infos.len());
+        let (mut total_w_rows, mut total_s_rows) = (0usize, 0usize);
+        let (mut w_cols_local, mut s_cols_local) = (0usize, 0usize);
+        let mut post_aligned = true;
+        for p in &infos {
+            let (wr, w_sh, _) = slice_2d_for_rank(src, &p.w_key, p.mode, ctx, p.kv_heads)?;
+            let (sr, s_sh) = read_fp8_scale_for_rank(
+                src,
+                &p.s_key,
+                p.s_meta,
+                p.s_rows,
+                p.s_cols,
+                p.mode,
+                ctx,
+                p.kv_heads,
+            )?;
+            if w_sh[0] != s_sh[0] * bn0 {
+                post_aligned = false;
+                break;
+            }
+            total_w_rows += w_sh[0];
+            total_s_rows += s_sh[0];
+            w_cols_local = w_sh[1];
+            s_cols_local = s_sh[1];
+            w_bufs.push(wr);
+            s_bufs.push(sr);
+        }
+        if post_aligned {
+            let w_refs: Vec<&[u8]> = w_bufs.iter().map(Vec::as_slice).collect();
+            let s_refs: Vec<&[u8]> = s_bufs.iter().map(Vec::as_slice).collect();
+            return emit_fp8_pair(
+                writer,
+                canonical_prefix,
+                &concat_rows(&w_refs),
+                p0.w_meta.dtype,
+                [total_w_rows, w_cols_local],
+                &concat_rows(&s_refs),
+                [total_s_rows, s_cols_local],
+            );
+        }
+    }
+
+    let (mut f16_bufs, mut rows, mut cols) = (Vec::with_capacity(infos.len()), 0usize, 0usize);
+    for p in &infos {
+        let (full_f16, [r, c]) = dequant_fp8_2d_to_fp16(src, &p.w_key, &p.s_key)?;
+        let (sliced, sh) = slice_2d_bytes_for_rank(&full_f16, r, c, 2, p.mode, ctx, p.kv_heads)?;
+        rows += sh[0];
+        cols = sh[1];
+        f16_bufs.push(sliced);
+    }
+    let refs: Vec<&[u8]> = f16_bufs.iter().map(Vec::as_slice).collect();
+    emit_fp16_tensor(
+        writer,
+        format!("{canonical_prefix}.weight"),
+        &concat_rows(&refs),
+        vec![rows as i64, cols as i64],
+    )
+}
+
 /// Dequantizes a column-parallel FP8 weight shard for `ctx.rank` into contiguous FP16 bytes.
 pub(crate) fn load_fp8_rank_col_fp16(
     src: &dyn WeightSource,
