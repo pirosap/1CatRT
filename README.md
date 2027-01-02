@@ -68,6 +68,61 @@ That is why 1CatRT has adopted the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE
 
 Aggregate throughput sums output across streams. KV capacity counts tokens across the cache pool. Each request still has a per-model context limit.
 
+## Fork notes
+
+This repository is a **fork** of [1CatAI/1CatRT](https://github.com/1CatAI/1CatRT) ([MITNC-1.0](LICENSE); originally forked under Apache-2.0 and following upstream MITNC-1.0), maintained under **pirosap**. The default branch `pirosap/glimmer-vision-cvec` is updated onto upstream `main` [`2b7c0bb61`](https://github.com/1CatAI/1CatRT/commit/2b7c0bb61ddca4ee4a0e82d37ab3a26286d83bfc) (v2.1.0+, including upstream PEFT LoRA `#2478` and on-the-fly DFlash-2 RoPE `#2464`). Upstream `LICENSE`, `LICENSES/`, and `NOTICE` are kept unchanged.
+
+### What this fork adds
+
+1. **Muse-Glimmer 1.5 `FP8_BLOCK` (128×128) support (`qkvg` fused packing + SM70 `FP8_QPN8`)**
+   - Adds `emit_fp8_fused_projections` in `crates/onecat-weights/src/hf_fp8.rs` and wires `LinearFmt::Fp8Block` in `pack_muse_glimmer.rs` / `muse_glimmer/mod.rs` so BF16-derived FP8 Safetensors checkpoints (such as [Firworks/Muse-Glimmer-1.5-30B-fp8](https://huggingface.co/Firworks/Muse-Glimmer-1.5-30B-fp8)) pack and run natively via SM70 `FP8_QPN8` decode GEMM + cuBLASLt FP16 prefill.
+2. **Runtime control vector projection (`--cvec-mode project`, layers `1..51`)**
+   - Implements GGUF control-vector parsing (`crates/onecat-weights/src/cvec.rs`), per-rank installation, and the SM70 projection kernel (`csrc/sm70/kernels/norm_quant/cvec_project.cu`, `h -= s · (h · v) · v`). Coexists cleanly with upstream PEFT LoRA (`#2478`) and guards upstream `#2204` (`run_layers_in_two_parts`) with `cvec.is_none()` so `--cvec-mode project` is never bypassed on long prompts.
+   - Direction vector is **not** bundled with this repository — download from [alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction) (Apache-2.0, file `Muse-Glimmer-1.5-30B-refusal-direction.gguf`, SHA-256 `9665431790c4797100c66a4c48a0e548ee8cb06e43db078e3841bfbdd9d165fe`).
+3. **Built-in web monitor (`/monitor`, blue theme, `--no-monitor`)**
+   - Clean-room single-HTML monitor served at `GET /monitor` with auth-protected `GET /v1/1cat/monitor/hw` (layout inspired by [johnfink8/sfnx](https://github.com/johnfink8/sfnx) MIT; no code copied; distributed under upstream [MITNC-1.0](LICENSE)). Blue palette distinguishes 1CatRT visually from other local engines.
+4. **Hardware-specific V100 PCIe Gen3 x8 Direct P2P + DFlash-2 `K=15` optimizations**
+   - Unlocks PCIe P2P DirectPush (`alloc_push` for `all_p2p`), scopes `pcie_copy_default` to `PCIE_HOST_MAPPED` so direct PCIe P2P keeps GPU `p2p_rs_ag` prefill throughput, fuses 1-stage `AllReduce + SandwichNorm + cvec`, enables DFlash-2 `K=15` + NVFP4 draft + 2-stage local top-k + exact Split-K GQA combine pruning. Behavior on other hardware topologies is unverified.
+5. **Note on Muse-Glimmer 1.5 Vision (historical attribution)**
+   - Earlier v2.0.x builds of this fork ported Muse-Glimmer 1.5 Vision from [kuraneko1/1CatRT](https://github.com/kuraneko1/1CatRT) (`feat/muse-glimmer-vision`, Apache-2.0). Upstream 1CatRT v2.1.0+ now includes official Muse-Glimmer Vision and Volta Vision TensorCore support, so the separate kuraneko1 vision code patch is superseded; historical credit to `kuraneko1` is preserved.
+
+### Usage
+
+Weights and the direction vector are **not** bundled. Download them from Hugging Face:
+
+- Model (BF16-derived FP8): [Firworks/Muse-Glimmer-1.5-30B-fp8](https://huggingface.co/Firworks/Muse-Glimmer-1.5-30B-fp8) (derived from [meta-models/Muse-Glimmer-1.5-30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B), Apache-2.0)
+- DFlash2 drafter: [meta-models/Muse-Glimmer-1.5-30B-assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant) (Apache-2.0)
+- Refusal direction vector: [alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction) (Apache-2.0, SHA-256 `9665431790c4797100c66a4c48a0e548ee8cb06e43db078e3841bfbdd9d165fe`)
+
+```bash
+onecat serve   --model /path/to/Muse-Glimmer-1.5-30B-fp8   --tp 2   --dflash2-dir /path/to/Muse-Glimmer-1.5-30B-assistant   --mtp-steps 15   --max-concurrency 2 --kv-codec int8 --gpu-memory-util 0.95   --control-vector /path/to/Muse-Glimmer-1.5-30B-refusal-direction.gguf   --cvec-mode project --control-vector-scale 1.0 --control-vector-layer-range 1 51
+```
+
+### Measured Environment & Benchmarks (`standard-v1` + `depth-26k`, 2027-01-02)
+
+- **Hardware**: **2 × NVIDIA Tesla V100-PCIE-32GB** (SM70 Volta, PCIe Gen3 x8 direct P2P, no NVLink, 250 W power cap, HBM2 1053 MHz), AMD Ryzen 9 5900XT (16C32T, 125 GiB RAM), Linux x86-64, CUDA 12.9.
+- **Model & Configuration**: **Muse-Glimmer-1.5-30B Firworks FP8 (`FP8_BLOCK` 128×128)** + DFlash-2 (`--mtp-steps 15`) + official Vision + `--cvec-mode project` (`layers 1..51`), `--tp 2 --max-concurrency 2 --kv-codec int8 --gpu-memory-util 0.95`.
+  - Effective max context **1,048,576 (1M)**, Peak VRAM **`[30,150, 30,150] MiB`**, warm-cache startup **`19.2 s`**.
+- **Methodology**: `standard-v1` (`short`, `prompt-4k`, `prompt-16k`) + `depth-26k`, `temperature=1.0`, `top_p=0.95`, `top_k=20`, `min_p=0.0`, `presence_penalty=0.0`, `repetition_penalty=1.0`, `max_tokens=512`, 1 warmup + 3 measured runs (**median**, with mean ± SD), user-prompt `cache hit 0/3`.
+
+| Case | Input tok (`usage`) | Output tok (median) | Client Prefill (tok/s) | Client Decode (tok/s) |
+| --- | ---: | ---: | ---: | ---: |
+| **`short`**\* | `183` | `512` | `2,160.7*` *(2,163.3 ± 5.5)* | **`128.5`** *(128.2 ± 8.6)* |
+| **`prompt-4k`** | `2,933` | `512` | **`1,664.6`** *(1,668.7 ± 7.6)* | **`126.6`** *(127.5 ± 7.3, peak 135.2)* |
+| **`prompt-16k`** | `11,344` | `512` | **`1,616.0`** *(1,616.1 ± 1.1)* | **`127.0`** *(126.6 ± 15.0, peak 141.4)* |
+| **`depth-26k`** | `17,965` | `512` | **`1,589.3`** *(1,588.6 ± 3.7)* | **`166.0`** *(165.6 ± 4.9, peak 170.3)* |
+
+*\*1CatRT's always-on radix cache reuses the 144-token fixed Muse-Glimmer Harmony system prompt prefix across requests (0 user-prompt tokens cached). Functional verification passed Japanese chat smoke (`0.29 s`), 128×128 Vision color recognition (`0.68 s`), educational SQL-injection cvec non-refusal (`1.85 s`), `/monitor` + `/v1/1cat/monitor/hw` HTTP 200, and all 6 Rust unit test suites.*
+
+### Credits & Upstream Sources
+
+- **Upstream engine**: [1CatAI/1CatRT](https://github.com/1CatAI/1CatRT) ([MITNC-1.0](LICENSE))
+- **Historical Muse-Glimmer Vision port**: [kuraneko1/1CatRT](https://github.com/kuraneko1/1CatRT) (Apache-2.0; superseded by upstream v2.1.0+ official vision)
+- **Refusal direction vector**: [alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction](https://huggingface.co/alesha-pro/Muse-Glimmer-1.5-30B-refusal-direction) (Apache-2.0; SHA-256 `9665431790c4797100c66a4c48a0e548ee8cb06e43db078e3841bfbdd9d165fe`, not bundled)
+- **FP8 weights**: [Firworks/Muse-Glimmer-1.5-30B-fp8](https://huggingface.co/Firworks/Muse-Glimmer-1.5-30B-fp8) (Apache-2.0)
+- **Base model & DFlash2 drafter**: Meta ([meta-models/Muse-Glimmer-1.5-30B](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B), [meta-models/Muse-Glimmer-1.5-30B-assistant](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-assistant), Apache-2.0)
+- **Monitor UI layout inspiration**: [johnfink8/sfnx](https://github.com/johnfink8/sfnx) (MIT; clean-room implementation)
+
 ## Quick start
 
 For **v2.1.0**, use the [SM70 packages](#install-on-sm70) on V100 or [build SM86 from source](#build-for-sm86) on RTX 3090. V100 users can also install the runtime version offered by [1Cat Studio](#1cat-studio).
